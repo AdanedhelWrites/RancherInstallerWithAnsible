@@ -1,0 +1,10 @@
+---
+- name: recheck swap
+  command: swapon --summary
+  changed_when: false
+
+- name: restart networkmanager
+  systemd:
+    name: NetworkManager
+    state: restarted
+  failed_when: false

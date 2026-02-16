@@ -1,0 +1,15 @@
+---
+# Test PVC - NFS Provisioner dogrulama icin
+# Bu dosya opsiyoneldir, Phase 8 inline kubectl apply kullanir
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nfs-test-claim
+  namespace: default
+spec:
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Mi

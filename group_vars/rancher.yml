@@ -1,0 +1,33 @@
+---
+# =============================================================================
+# Rancher Server Degiskenleri
+# =============================================================================
+
+# Rancher version - release notlarindan takip edilmeli
+# https://github.com/rancher/rancher/releases
+rancher_version: "v2.12.2"
+
+# Rancher container ayarlari
+rancher_container_name: "rancher"
+rancher_data_dir: "/opt/rancher"
+rancher_http_port: 80
+rancher_https_port: 443
+
+# Bootstrap sifresi - Ansible Vault ile sifrelenmeli
+# ansible-vault encrypt_string 'SifreGir123!' --name 'rancher_bootstrap_password'
+rancher_bootstrap_password: "{{ vault_rancher_bootstrap_password | default('ChangeMe123!') }}"
+
+# Yeni admin sifresi
+rancher_admin_password: "{{ vault_rancher_admin_password | default('ChangeMe456!') }}"
+
+# Rancher server URL
+# ansible_host=127.0.0.1 oldugu icin rancher_public_ip kullanilir.
+# Bu deger inventory'de veya generate-inventory.sh tarafindan ayarlanir.
+rancher_server_url: "https://{{ hostvars[groups['rancher'][0]]['rancher_public_ip'] | default(ansible_default_ipv4.address) }}"
+
+# Rancher API beklemesi (saniye)
+rancher_wait_timeout: 300
+rancher_wait_delay: 10
+
+# Telemetry
+rancher_telemetry: "out"

@@ -1,0 +1,184 @@
+---
+# =============================================================================
+#  InfrastructureBuilder - Ana Orchestrator
+# =============================================================================
+#  Rancher + RKE2 Kubernetes + NFS Provisioner
+#  Tek komutla sifirdan komple altyapi kurulumu
+#
+#  Kullanim:
+#    ansible-playbook -i inventory.ini site.yml --ask-vault-pass
+#
+#  Belirli bir phase'den baslatmak icin:
+#    ansible-playbook -i inventory.ini site.yml --tags phase6
+#
+#  Sadece belirli sunucularda calistirmak icin:
+#    ansible-playbook -i inventory.ini site.yml --limit masters
+# =============================================================================
+
+# =============================================
+# PHASE 1: OS Hazirlik (Tum Sunucular - Paralel)
+# =============================================
+- name: "PHASE 1 | OS Hazirlik - Tum Sunucular"
+  hosts: all_nodes
+  become: yes
+  tags: [phase1, os, common]
+  roles:
+    - common
+
+# =============================================
+# PHASE 2: Docker Kurulumu (Rancher + K8s Nodes)
+# =============================================
+# NFS server'a Docker kurulmaz (gerek yok)
+- name: "PHASE 2 | Docker Kurulumu"
+  hosts: docker_hosts
+  become: yes
+  tags: [phase2, docker]
+  roles:
+    - docker
+
+# =============================================
+# PHASE 3: Firewall Konfigurasyonu (Tum Sunucular)
+# =============================================
+- name: "PHASE 3 | Firewall Konfigurasyonu"
+  hosts: all_nodes
+  become: yes
+  tags: [phase3, firewall]
+  roles:
+    - firewall
+
+# =============================================
+# PHASE 4: Rancher Server Kurulumu
+# =============================================
+- name: "PHASE 4 | Rancher Server Kurulumu ve API Bootstrap"
+  hosts: rancher
+  become: yes
+  tags: [phase4, rancher]
+  roles:
+    - rancher-server
+
+# =============================================
+# PHASE 5a: Cluster Olusturma (Rancher API)
+# =============================================
+# Master1 uzerinden Rancher API'ye baglanip cluster olusturur
+- name: "PHASE 5a | RKE2 Custom Cluster Olustur"
+  hosts: masters[0]
+  become: yes
+  tags: [phase5, phase5a, cluster]
+  roles:
+    - rancher-cluster
+
+# =============================================
+# PHASE 5b-master: Master Node Registration (Seri)
+# =============================================
+# etcd quorum icin master node'lar SIRAYLA kaydedilir
+- name: "PHASE 5b | Master Node'lari Kaydet (Seri)"
+  hosts: masters
+  become: yes
+  serial: 1
+  tags: [phase5, phase5b, registration, masters]
+  roles:
+    - node-registration
+
+# =============================================
+# PHASE 5b-worker: Worker Node Registration (Paralel)
+# =============================================
+# Worker node'lar PARALEL kaydedilir
+- name: "PHASE 5b | Worker Node'lari Kaydet (Paralel)"
+  hosts: workers
+  become: yes
+  tags: [phase5, phase5b, registration, workers]
+  roles:
+    - node-registration
+
+# =============================================
+# PHASE 5c: kubectl + Helm Kurulumu (Master1)
+# =============================================
+- name: "PHASE 5c | kubectl ve Helm Kurulumu"
+  hosts: masters[0]
+  become: yes
+  tags: [phase5, phase5c, kubectl, helm]
+  roles:
+    - kubectl-setup
+
+# =============================================
+# PHASE 6: NFS Server Kurulumu
+# =============================================
+- name: "PHASE 6 | NFS Server Kurulumu"
+  hosts: nfs
+  become: yes
+  tags: [phase6, nfs, nfs-server]
+  roles:
+    - nfs-server
+
+# =============================================
+# PHASE 7: NFS Client Kurulumu (Master + Worker)
+# =============================================
+- name: "PHASE 7 | NFS Client Kurulumu"
+  hosts: k8s_nodes
+  become: yes
+  tags: [phase7, nfs, nfs-client]
+  roles:
+    - nfs-client
+
+# =============================================
+# PHASE 8: NFS Subdir External Provisioner
+# =============================================
+- name: "PHASE 8 | NFS Provisioner Kurulumu (Helm)"
+  hosts: masters[0]
+  become: yes
+  tags: [phase8, nfs, nfs-provisioner, helm]
+  roles:
+    - nfs-provisioner
+
+# =============================================
+# FINAL: Kurulum Ozeti
+# =============================================
+- name: "FINAL | Kurulum Ozeti"
+  hosts: masters[0]
+  become: yes
+  tags: [final, summary]
+  tasks:
+    - name: "FINAL | Cluster node durumlarini al"
+      command: kubectl get nodes -o wide
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: final_nodes
+      changed_when: false
+
+    - name: "FINAL | Pod durumlarini al"
+      command: kubectl get pods -A
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: final_pods
+      changed_when: false
+
+    - name: "FINAL | StorageClass durumunu al"
+      command: kubectl get sc
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: final_sc
+      changed_when: false
+
+    - name: "============================================"
+      debug:
+        msg: |
+          ============================================
+           INFRASTRUCTURE BUILDER - KURULUM TAMAMLANDI
+          ============================================
+
+          Rancher Server: {{ hostvars[groups['rancher'][0]]['rancher_server_url'] }}
+          Cluster: {{ cluster_name }}
+          Kubernetes: {{ kubernetes_version }}
+          CNI: {{ cni_plugin }}
+          NFS Server: {{ nfs_server_ip }}:{{ nfs_path }}
+          StorageClass: nfs-client (default)
+
+          --- CLUSTER NODES ---
+          {{ final_nodes.stdout }}
+
+          --- STORAGE CLASSES ---
+          {{ final_sc.stdout }}
+
+          ============================================
+           Tum islemler basariyla tamamlandi!
+          ============================================

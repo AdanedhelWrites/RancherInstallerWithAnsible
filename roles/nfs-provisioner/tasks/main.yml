@@ -1,0 +1,147 @@
+---
+# =============================================================================
+# Phase 8: NFS Subdir External Provisioner (Helm ile Master1 uzerinden)
+# =============================================================================
+# Helm repo ekle, NFS provisioner kur, StorageClass olustur, test PVC ile dogrula
+# =============================================================================
+
+# -- Ortam Degiskenleri --
+- name: "Phase 8 | Ortam degiskenlerini ayarla"
+  set_fact:
+    kubeconfig_path: "/etc/rancher/rke2/rke2.yaml"
+    helm_env:
+      KUBECONFIG: "/etc/rancher/rke2/rke2.yaml"
+      PATH: "/usr/local/bin:/usr/bin:/bin:/var/lib/rancher/rke2/bin"
+
+# -- Helm Repo --
+- name: "Phase 8 | NFS provisioner Helm repo ekle"
+  command: >
+    helm repo add nfs-subdir-external-provisioner
+    https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/
+  environment: "{{ helm_env }}"
+  register: helm_repo_add
+  changed_when: "'has been added' in helm_repo_add.stdout"
+  failed_when: false
+
+- name: "Phase 8 | Helm repo guncelle"
+  command: helm repo update
+  environment: "{{ helm_env }}"
+  changed_when: false
+
+# -- Mevcut Kurulum Kontrolu --
+- name: "Phase 8 | Mevcut NFS provisioner kurulumunu kontrol et"
+  command: helm status nfs-provisioner -n kube-system
+  environment: "{{ helm_env }}"
+  register: nfs_helm_status
+  failed_when: false
+  changed_when: false
+
+# -- NFS Provisioner Kurulumu --
+- name: "Phase 8 | NFS Subdir External Provisioner kur"
+  command: >
+    helm install nfs-provisioner
+    nfs-subdir-external-provisioner/nfs-subdir-external-provisioner
+    --namespace kube-system
+    --create-namespace
+    --set nfs.server={{ nfs_server_ip }}
+    --set nfs.path={{ nfs_path }}
+    --set storageClass.defaultClass=true
+    --set storageClass.name=nfs-client
+    --set storageClass.accessModes=ReadWriteMany
+    --set storageClass.reclaimPolicy=Delete
+    --set storageClass.archiveOnDelete=true
+    --set resources.requests.cpu=100m
+    --set resources.requests.memory=128Mi
+    --set resources.limits.cpu=200m
+    --set resources.limits.memory=256Mi
+  environment: "{{ helm_env }}"
+  when: nfs_helm_status.rc != 0
+
+- name: "Phase 8 | NFS Provisioner zaten kurulu"
+  debug:
+    msg: "NFS Provisioner zaten kurulu, atlaniyor."
+  when: nfs_helm_status.rc == 0
+
+# -- Provisioner Pod Kontrolu --
+- name: "Phase 8 | NFS provisioner pod'unun hazir olmasini bekle"
+  command: >
+    kubectl get pods -n kube-system
+    -l app=nfs-subdir-external-provisioner
+    -o jsonpath='{.items[0].status.phase}'
+  environment: "{{ helm_env }}"
+  register: provisioner_pod_status
+  until: provisioner_pod_status.stdout == "Running"
+  retries: 30
+  delay: 10
+  changed_when: false
+
+# -- StorageClass Kontrolu --
+- name: "Phase 8 | StorageClass kontrolu"
+  command: kubectl get sc nfs-client -o jsonpath='{.metadata.name}'
+  environment: "{{ helm_env }}"
+  register: sc_check
+  changed_when: false
+
+- name: "Phase 8 | StorageClass durumu"
+  debug:
+    msg: "StorageClass '{{ sc_check.stdout }}' basariyla olusturuldu (default: true)"
+
+# -- Test PVC --
+- name: "Phase 8 | Test PVC olustur"
+  command: |
+    kubectl apply -f - <<EOF
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: nfs-test-claim
+      namespace: default
+    spec:
+      storageClassName: nfs-client
+      accessModes:
+        - ReadWriteMany
+      resources:
+        requests:
+          storage: 1Mi
+    EOF
+  environment: "{{ helm_env }}"
+  register: test_pvc_create
+  changed_when: "'created' in test_pvc_create.stdout"
+
+- name: "Phase 8 | Test PVC'nin Bound olmasini bekle"
+  command: kubectl get pvc nfs-test-claim -n default -o jsonpath='{.status.phase}'
+  environment: "{{ helm_env }}"
+  register: test_pvc_status
+  until: test_pvc_status.stdout == "Bound"
+  retries: 15
+  delay: 5
+  changed_when: false
+
+- name: "Phase 8 | Test PVC basarili"
+  debug:
+    msg: "Test PVC basariyla Bound durumuna gecti. NFS Provisioner calisiyor!"
+
+# -- Test PVC Temizlik --
+- name: "Phase 8 | Test PVC temizle"
+  command: kubectl delete pvc nfs-test-claim -n default
+  environment: "{{ helm_env }}"
+  changed_when: true
+
+# -- Final Durum --
+- name: "Phase 8 | Tum StorageClass'lari goster"
+  command: kubectl get sc
+  environment: "{{ helm_env }}"
+  register: all_sc
+  changed_when: false
+
+- name: "Phase 8 | NFS Provisioner kurulumu tamamlandi"
+  debug:
+    msg: |
+      NFS Subdir External Provisioner basariyla kuruldu:
+        NFS Server: {{ nfs_server_ip }}
+        NFS Path: {{ nfs_path }}
+        StorageClass: nfs-client (default)
+        Access Mode: ReadWriteMany
+        Archive on Delete: true
+
+      StorageClass listesi:
+      {{ all_sc.stdout }}

@@ -1,0 +1,38 @@
+---
+# =============================================================================
+# Master Node Degiskenleri
+# =============================================================================
+
+# Kubernetes / RKE2
+kubernetes_version: "v1.30.5+rke2r1"
+cluster_name: "production-cluster"
+
+# CNI - Canal secildi (Flannel yerine)
+# Neden: NetworkPolicy destegi, zero-trust, CIS benchmark uyumu
+cni_plugin: "canal"
+
+# Cloud Provider
+cloud_provider: "Default - RKE2 Embedded"
+
+# etcd ayarlari
+etcd_snapshot_enabled: true
+etcd_snapshot_schedule_cron: "0 */5 * * *"
+etcd_snapshot_retention: 5
+etcd_backup_s3_enabled: false
+
+# Upgrade stratejisi
+upgrade_control_plane_concurrency: "1"
+upgrade_worker_concurrency: "1"
+upgrade_control_plane_drain: false
+upgrade_worker_drain: false
+upgrade_drain_timeout: 120
+
+# System Services (RKE2'de hepsi default enabled)
+# Disable etmek icin listeye ekle:
+# rke2_disable_services: ["rke2-coredns", "rke2-ingress-nginx", "rke2-metrics-server"]
+rke2_disable_services: []
+
+# Node registration
+use_insecure_tls: true
+node_label_key: "cattle.io/os"
+node_label_value: "linux"

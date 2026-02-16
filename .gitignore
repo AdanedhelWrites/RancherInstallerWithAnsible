@@ -1,0 +1,22 @@
+# Ansible
+*.retry
+/tmp/
+/ansible_facts_cache/
+
+# Vagrant
+.vagrant/
+*.box
+
+# Secrets - ASLA commit etme
+group_vars/vault.yml
+
+# OS
+.DS_Store
+Thumbs.db
+nul
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

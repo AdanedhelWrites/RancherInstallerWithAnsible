@@ -1,0 +1,12 @@
+---
+# =============================================================================
+# Worker Node Degiskenleri
+# =============================================================================
+
+# Worker node'lar icin ozel ayarlar
+# Genel ayarlar masters.yml'den miras alinir (site.yml icinde)
+
+# Worker-specific labels (opsiyonel)
+# worker_extra_labels:
+#   - "workload-type=general"
+#   - "environment=production"

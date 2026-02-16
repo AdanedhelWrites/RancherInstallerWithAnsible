@@ -1,0 +1,27 @@
+---
+# =============================================================================
+# NFS Server Degiskenleri
+# =============================================================================
+
+# NFS export dizini
+nfs_path: "/mnt/nfsdata"
+
+# NFS erisim izni - CIDR notation (tum cluster subnet'i)
+# Yeni node eklense bile guncelleme gerekmez
+nfs_allowed_cidr: "10.0.0.0/24"
+
+# NFS export secenekleri
+nfs_export_options: "rw,sync,no_root_squash,no_subtree_check"
+
+# NFS server IP (otomatik olusturulur)
+nfs_server_ip: "{{ hostvars[groups['nfs'][0]]['ansible_host'] }}"
+
+# NFS paketleri
+nfs_server_packages:
+  - nfs-kernel-server
+  - nfs-common
+  - portmap
+
+nfs_client_packages:
+  - nfs-common
+  - cifs-utils

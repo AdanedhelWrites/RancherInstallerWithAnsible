@@ -1,0 +1,37 @@
+---
+# =============================================================================
+# Phase 7: NFS Client Kurulumu (Tum Master + Worker Node'lar)
+# =============================================================================
+# NFS client paketleri, /etc/hosts guncelleme, baglanti dogrulama
+# =============================================================================
+
+# -- NFS Client Paketleri --
+- name: "Phase 7 | NFS client paketlerini kur"
+  apt:
+    name: "{{ nfs_client_packages }}"
+    state: present
+    update_cache: yes
+
+# -- NFS Server /etc/hosts --
+- name: "Phase 7 | NFS server'i /etc/hosts'a ekle"
+  lineinfile:
+    path: /etc/hosts
+    regexp: '.*nfs-server$'
+    line: "{{ nfs_server_ip }} nfs-server"
+    state: present
+
+# -- NFS Baglanti Testi --
+- name: "Phase 7 | NFS server'a baglanti dogrula (showmount)"
+  command: "showmount -e {{ nfs_server_ip }}"
+  register: showmount_result
+  changed_when: false
+  retries: 5
+  delay: 5
+  until: showmount_result.rc == 0
+
+- name: "Phase 7 | NFS baglanti durumu"
+  debug:
+    msg: |
+      NFS Client basariyla yapilandirildi: {{ inventory_hostname }}
+      NFS Server export'lari:
+      {{ showmount_result.stdout }}

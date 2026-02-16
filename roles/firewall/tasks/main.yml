@@ -1,0 +1,150 @@
+---
+# =============================================================================
+# Phase 3: Firewall Konfigurasyonu
+# =============================================================================
+# Her sunucu tipine gore farkli port kurallari uygulanir.
+# UFW kullanilir (Ubuntu 24.04 default firewall).
+# =============================================================================
+
+- name: "Phase 3 | UFW paketini kur"
+  apt:
+    name: ufw
+    state: present
+
+# ---- Tum Sunucularda Acilacak Ortak Portlar ----
+
+- name: "Phase 3 | SSH erisimini ac (22)"
+  ufw:
+    rule: allow
+    port: '22'
+    proto: tcp
+
+# ---- Kubernetes Node Portlari (Master + Worker) ----
+
+- name: "Phase 3 | Kubernetes API Server (6443)"
+  ufw:
+    rule: allow
+    port: '6443'
+    proto: tcp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+- name: "Phase 3 | RKE2 Supervisor API (9345)"
+  ufw:
+    rule: allow
+    port: '9345'
+    proto: tcp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+- name: "Phase 3 | Kubelet (10250)"
+  ufw:
+    rule: allow
+    port: '10250'
+    proto: tcp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+- name: "Phase 3 | Canal VXLAN overlay (8472 UDP)"
+  ufw:
+    rule: allow
+    port: '8472'
+    proto: udp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+- name: "Phase 3 | Canal health check (9099)"
+  ufw:
+    rule: allow
+    port: '9099'
+    proto: tcp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+- name: "Phase 3 | NodePort range (30000-32767)"
+  ufw:
+    rule: allow
+    port: '30000:32767'
+    proto: tcp
+  when: inventory_hostname in groups.get('k8s_nodes', [])
+
+# ---- etcd Portlari (Sadece Master) ----
+
+- name: "Phase 3 | etcd client (2379)"
+  ufw:
+    rule: allow
+    port: '2379'
+    proto: tcp
+  when: inventory_hostname in groups.get('masters', [])
+
+- name: "Phase 3 | etcd peer (2380)"
+  ufw:
+    rule: allow
+    port: '2380'
+    proto: tcp
+  when: inventory_hostname in groups.get('masters', [])
+
+- name: "Phase 3 | etcd metrics (2381)"
+  ufw:
+    rule: allow
+    port: '2381'
+    proto: tcp
+  when: inventory_hostname in groups.get('masters', [])
+
+# ---- Rancher Server Portlari ----
+
+- name: "Phase 3 | Rancher HTTP ({{ rancher_http_port | default(80) }})"
+  ufw:
+    rule: allow
+    port: "{{ rancher_http_port | default(80) | string }}"
+    proto: tcp
+  when: inventory_hostname in groups.get('rancher', [])
+
+- name: "Phase 3 | Rancher HTTPS ({{ rancher_https_port | default(443) }})"
+  ufw:
+    rule: allow
+    port: "{{ rancher_https_port | default(443) | string }}"
+    proto: tcp
+  when: inventory_hostname in groups.get('rancher', [])
+
+# ---- NFS Server Portlari ----
+
+- name: "Phase 3 | NFS (2049 TCP+UDP)"
+  ufw:
+    rule: allow
+    port: '2049'
+    proto: "{{ item }}"
+  loop:
+    - tcp
+    - udp
+  when: inventory_hostname in groups.get('nfs', [])
+
+- name: "Phase 3 | rpcbind/portmapper (111 TCP+UDP)"
+  ufw:
+    rule: allow
+    port: '111'
+    proto: "{{ item }}"
+  loop:
+    - tcp
+    - udp
+  when: inventory_hostname in groups.get('nfs', [])
+
+# ---- UFW'yi Etkinlestir ----
+
+- name: "Phase 3 | UFW default policy: deny incoming"
+  ufw:
+    direction: incoming
+    default: deny
+
+- name: "Phase 3 | UFW default policy: allow outgoing"
+  ufw:
+    direction: outgoing
+    default: allow
+
+- name: "Phase 3 | UFW'yi etkinlestir"
+  ufw:
+    state: enabled
+
+- name: "Phase 3 | UFW durumunu goster"
+  command: ufw status verbose
+  register: ufw_status
+  changed_when: false
+
+- name: "Phase 3 | Firewall durumu"
+  debug:
+    msg: "{{ ufw_status.stdout_lines }}"

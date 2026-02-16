@@ -1,0 +1,83 @@
+---
+# =============================================================================
+# Phase 2: Docker Kurulumu - Rancher + Master + Worker Sunuculari
+# =============================================================================
+# Docker CE 27.1.0 kurulumu (version pinned, Ubuntu 24.04 noble)
+# =============================================================================
+
+# -- Eski Docker paketlerini kaldir --
+- name: "Phase 2 | Eski/catisan Docker paketlerini kaldir"
+  apt:
+    name:
+      - docker.io
+      - docker-compose
+      - docker-compose-v2
+      - docker-doc
+      - podman-docker
+      - containerd
+      - runc
+    state: absent
+    purge: yes
+  failed_when: false
+
+# -- Docker GPG Key --
+- name: "Phase 2 | Docker GPG anahtar dizinini olustur"
+  file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+
+- name: "Phase 2 | Docker GPG anahtarini indir"
+  get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: '0644'
+    force: no
+
+# -- Docker APT Repository --
+- name: "Phase 2 | Docker APT deposunu ekle"
+  copy:
+    dest: /etc/apt/sources.list.d/docker.list
+    content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ubuntu_codename }} stable"
+    mode: '0644'
+
+- name: "Phase 2 | APT cache guncelle"
+  apt:
+    update_cache: yes
+
+# -- Docker Kurulumu --
+- name: "Phase 2 | Docker CE {{ docker_version }} kur"
+  apt:
+    name:
+      - "docker-ce={{ docker_version }}"
+      - "docker-ce-cli={{ docker_cli_version }}"
+      - "{{ containerd_package }}"
+    state: present
+    allow_downgrade: yes
+
+# -- Version Pinning --
+- name: "Phase 2 | Docker versiyonunu sabitle (auto-upgrade engelle)"
+  dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - docker-ce
+    - docker-ce-cli
+
+# -- Docker Servisini Baslat --
+- name: "Phase 2 | Docker servisini baslat ve etkinlestir"
+  systemd:
+    name: docker
+    state: started
+    enabled: yes
+    daemon_reload: yes
+
+# -- Dogrulama --
+- name: "Phase 2 | Docker versiyonunu dogrula"
+  command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
+  register: docker_version_check
+  changed_when: false
+
+- name: "Phase 2 | Docker versiyon bilgisi"
+  debug:
+    msg: "Docker {{ docker_version_check.stdout }} basariyla kuruldu"

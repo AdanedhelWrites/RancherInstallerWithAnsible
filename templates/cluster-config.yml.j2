@@ -1,0 +1,52 @@
+---
+# =============================================================================
+# RKE2 Custom Cluster Konfigurasyonu (Jinja2 Template)
+# =============================================================================
+# Bu template, Rancher API'ye gonderilen cluster yapilandirmasini icerir.
+# Dogrudan kullanilmaz - rancher-cluster role'u icinde API body olarak kullanilir.
+# Referans amaclidir.
+# =============================================================================
+
+apiVersion: provisioning.cattle.io/v1
+kind: Cluster
+metadata:
+  name: {{ cluster_name }}
+  namespace: fleet-default
+spec:
+  kubernetesVersion: {{ kubernetes_version }}
+  localClusterAuthEndpoint: {}
+  rkeConfig:
+    chartValues:
+      rke2-canal: {}
+    etcd:
+      snapshotRetention: {{ etcd_snapshot_retention }}
+      snapshotScheduleCron: "{{ etcd_snapshot_schedule_cron }}"
+    machineGlobalConfig:
+      cni: {{ cni_plugin }}
+      disable-kube-proxy: false
+      etcd-expose-metrics: false
+{% if rke2_disable_services | length > 0 %}
+      disable:
+{% for service in rke2_disable_services %}
+        - {{ service }}
+{% endfor %}
+{% endif %}
+    machineSelectorConfig:
+      - config:
+          protect-kernel-defaults: false
+    registries: {}
+    upgradeStrategy:
+      controlPlaneConcurrency: "{{ upgrade_control_plane_concurrency }}"
+      controlPlaneDrainOptions:
+        deleteEmptyDirData: true
+        enabled: {{ upgrade_control_plane_drain | lower }}
+        gracePeriod: -1
+        ignoreDaemonSets: true
+        timeout: {{ upgrade_drain_timeout }}
+      workerConcurrency: "{{ upgrade_worker_concurrency }}"
+      workerDrainOptions:
+        deleteEmptyDirData: true
+        enabled: {{ upgrade_worker_drain | lower }}
+        gracePeriod: -1
+        ignoreDaemonSets: true
+        timeout: {{ upgrade_drain_timeout }}
