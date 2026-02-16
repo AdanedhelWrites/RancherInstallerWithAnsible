@@ -1,20 +1,24 @@
 ---
 # =============================================================================
-# Phase 5c: kubectl + Helm Kurulumu (Master1 uzerinde)
+# Phase 5c: kubectl + Helm Kurulumu (Her cluster'in master1'i uzerinde)
 # =============================================================================
 # kubectl binary kurulumu, kubeconfig ayarlari, Helm kurulumu
 # RKE2 kendi kubectl'ini /var/lib/rancher/rke2/bin/ altinda getirir
 # ancak Helm ayri kurulmalidir (RKE2 ile gelmez)
+#
+# Multi-Cluster: Her cluster'in ilk master'inda calisir.
+# kubeconfig /home/<user>/.kube/config-<cluster_name> olarak kaydedilir.
+# Ayrica convenience symlink olarak config -> config-<cluster_name> olusturulur.
 # =============================================================================
 
 # -- RKE2 kubeconfig Bekleme --
-- name: "Phase 5c | RKE2 kubeconfig'in olusmasini bekle"
+- name: "Phase 5c | RKE2 kubeconfig'in olusmasini bekle ({{ cluster_name }})"
   wait_for:
     path: /etc/rancher/rke2/rke2.yaml
     timeout: 600
     state: present
 
-# -- kubectl kurulumu --
+# -- kubectl kurulumu (idempotent - tum cluster'lar icin bir kez) --
 - name: "Phase 5c | kubectl binary indir"
   get_url:
     url: "https://dl.k8s.io/release/v1.30.5/bin/linux/amd64/kubectl"
@@ -38,10 +42,10 @@
     group: "{{ ansible_user }}"
     mode: '0700'
 
-- name: "Phase 5c | kubeconfig kopyala"
+- name: "Phase 5c | kubeconfig kopyala: config-{{ cluster_name }}"
   copy:
     src: /etc/rancher/rke2/rke2.yaml
-    dest: "/home/{{ ansible_user }}/.kube/config"
+    dest: "/home/{{ ansible_user }}/.kube/config-{{ cluster_name }}"
     remote_src: yes
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
@@ -49,9 +53,19 @@
 
 - name: "Phase 5c | kubeconfig server adresini guncelle (127.0.0.1 -> gercek IP)"
   replace:
-    path: "/home/{{ ansible_user }}/.kube/config"
+    path: "/home/{{ ansible_user }}/.kube/config-{{ cluster_name }}"
     regexp: 'https://127\.0\.0\.1:6443'
     replace: "https://{{ ansible_host }}:6443"
+
+# Convenience: varsayilan config symlink
+- name: "Phase 5c | Varsayilan kubeconfig symlink olustur"
+  file:
+    src: "/home/{{ ansible_user }}/.kube/config-{{ cluster_name }}"
+    dest: "/home/{{ ansible_user }}/.kube/config"
+    state: link
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    force: yes
 
 # -- RKE2 bin PATH --
 - name: "Phase 5c | RKE2 bin dizinini PATH'e ekle"
@@ -67,7 +81,7 @@
     line: 'export KUBECONFIG=$HOME/.kube/config'
     state: present
 
-# -- Helm Kurulumu --
+# -- Helm Kurulumu (idempotent) --
 - name: "Phase 5c | Helm kurulum script'ini indir"
   get_url:
     url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
@@ -96,7 +110,7 @@
     - /tmp/get-helm-3.sh
 
 # -- Cluster Dogrulama --
-- name: "Phase 5c | Cluster node'larini kontrol et"
+- name: "Phase 5c | Cluster node'larini kontrol et ({{ cluster_name }})"
   command: kubectl get nodes -o wide
   register: cluster_nodes
   changed_when: false
@@ -106,10 +120,12 @@
   delay: 20
   until: cluster_nodes.rc == 0
 
-- name: "Phase 5c | Cluster durumu"
+- name: "Phase 5c | Cluster durumu ({{ cluster_name }})"
   debug:
     msg: |
+      Cluster: {{ cluster_name }}
       kubectl: {{ kubectl_version.stdout_lines[0] | default('OK') }}
       Helm: {{ helm_version.stdout }}
+      kubeconfig: ~/.kube/config-{{ cluster_name }}
       Cluster Nodes:
       {{ cluster_nodes.stdout }}

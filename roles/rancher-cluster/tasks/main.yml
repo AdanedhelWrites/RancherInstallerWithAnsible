@@ -4,6 +4,16 @@
 # =============================================================================
 # provisioning.cattle.io/v1 API ile RKE2 custom cluster olusturur
 # CNI: Canal, etcd snapshots, upgrade strategy yapilandirilir
+#
+# Multi-Cluster: cluster_name degiskeni play seviyesinde set edilir
+# Bu role Rancher sunucusu uzerinden calisir (delegate veya hosts: rancher)
+#
+# Gerekli degiskenler:
+#   - cluster_name        (group_vars/clusters/<name>.yml'den)
+#   - kubernetes_version  (group_vars/masters.yml'den)
+#   - cni_plugin          (group_vars/masters.yml'den)
+#   - etcd_*              (group_vars/masters.yml'den)
+#   - upgrade_*           (group_vars/masters.yml'den)
 # =============================================================================
 
 - name: "Phase 5a | Rancher API token'ini al"
@@ -12,7 +22,7 @@
     server_url: "{{ hostvars[groups['rancher'][0]]['rancher_server_url'] }}"
 
 # -- Mevcut Cluster Kontrolu --
-- name: "Phase 5a | Mevcut cluster'i kontrol et"
+- name: "Phase 5a | Mevcut cluster'i kontrol et: {{ cluster_name }}"
   uri:
     url: "{{ server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ cluster_name }}"
     method: GET
@@ -88,7 +98,7 @@
   when: existing_cluster.status == 200
 
 # -- Management Cluster ID'yi Bekle ve Al --
-- name: "Phase 5a | Management Cluster ID'nin olusmasini bekle"
+- name: "Phase 5a | Management Cluster ID'nin olusmasini bekle: {{ cluster_name }}"
   uri:
     url: "{{ server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ cluster_name }}"
     method: GET
@@ -112,10 +122,10 @@
 
 - name: "Phase 5a | Cluster ID bilgisi"
   debug:
-    msg: "Management Cluster ID: {{ management_cluster_id }}"
+    msg: "Cluster '{{ cluster_name }}' -> Management Cluster ID: {{ management_cluster_id }}"
 
 # -- Registration Token Olustur --
-- name: "Phase 5a | Cluster registration token olustur"
+- name: "Phase 5a | Cluster registration token olustur: {{ cluster_name }}"
   uri:
     url: "{{ server_url }}/v3/clusterregistrationtoken"
     method: POST
@@ -133,7 +143,7 @@
   register: reg_token_create
 
 # -- Registration Bilgilerini Al --
-- name: "Phase 5a | Registration bilgilerini al"
+- name: "Phase 5a | Registration bilgilerini al: {{ cluster_name }}"
   uri:
     url: "{{ server_url }}/v3/clusterregistrationtoken?clusterId={{ management_cluster_id }}"
     method: GET

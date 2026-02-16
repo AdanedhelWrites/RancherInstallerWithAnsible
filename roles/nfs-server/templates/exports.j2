@@ -15,6 +15,11 @@
 #
 # CIDR notation ile tum cluster subnet'ine erisim verilir.
 # Yeni node eklendiginde bu dosyanin guncellenmesine gerek yoktur.
+#
+# Multi-Cluster: Her cluster icin ayri sub-dizin export edilir.
 # ============================================================================
 
-{{ nfs_path }} {{ nfs_allowed_cidr }}({{ nfs_export_options }})
+# Per-cluster NFS export'lari
+{% for cluster_path in nfs_cluster_paths %}
+{{ nfs_path }}/{{ cluster_path.subpath }} {{ nfs_allowed_cidr }}({{ nfs_export_options }})
+{% endfor %}

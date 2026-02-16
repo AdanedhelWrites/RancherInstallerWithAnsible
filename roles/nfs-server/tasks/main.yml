@@ -2,8 +2,9 @@
 # =============================================================================
 # Phase 6: NFS Server Kurulumu (Dedicated NFS Sunucusu)
 # =============================================================================
-# NFS server paketleri, export dizini, /etc/exports konfigurasyonu
+# NFS server paketleri, per-cluster export dizinleri, /etc/exports konfig
 # CIDR notation ile tum cluster subnet'ine erisim
+# Multi-cluster: Her cluster icin ayri sub-dizin olusturulur
 # =============================================================================
 
 # -- NFS Server Paketleri --
@@ -13,14 +14,26 @@
     state: present
     update_cache: yes
 
-# -- Export Dizini --
-- name: "Phase 6 | NFS export dizinini olustur: {{ nfs_path }}"
+# -- Ana Export Dizini --
+- name: "Phase 6 | NFS ana export dizinini olustur: {{ nfs_path }}"
   file:
     path: "{{ nfs_path }}"
     state: directory
     owner: nobody
     group: nogroup
     mode: '0777'
+
+# -- Per-Cluster Sub-Dizinleri --
+- name: "Phase 6 | Cluster sub-dizinlerini olustur"
+  file:
+    path: "{{ nfs_path }}/{{ item.subpath }}"
+    state: directory
+    owner: nobody
+    group: nogroup
+    mode: '0777'
+  loop: "{{ nfs_cluster_paths }}"
+  loop_control:
+    label: "{{ nfs_path }}/{{ item.subpath }}"
 
 # -- /etc/exports Konfigurasyonu --
 - name: "Phase 6 | /etc/exports yapilandir"
@@ -64,8 +77,12 @@
   debug:
     msg: |
       NFS Server basariyla yapilandirildi:
-        Export dizini: {{ nfs_path }}
+        Ana dizin: {{ nfs_path }}
         Izin verilen CIDR: {{ nfs_allowed_cidr }}
+        Cluster sub-dizinleri:
+      {% for cp in nfs_cluster_paths %}
+          - {{ nfs_path }}/{{ cp.subpath }} ({{ cp.name }})
+      {% endfor %}
         Aktif export'lar:
       {{ nfs_exports.stdout }}
 

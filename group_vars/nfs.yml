@@ -3,7 +3,10 @@
 # NFS Server Degiskenleri
 # =============================================================================
 
-# NFS export dizini
+# NFS ana export dizini (root)
+# Her cluster bunun altinda kendi sub-dizinine sahip olur:
+#   /mnt/nfsdata/production
+#   /mnt/nfsdata/staging
 nfs_path: "/mnt/nfsdata"
 
 # NFS erisim izni - CIDR notation (tum cluster subnet'i)
@@ -15,6 +18,23 @@ nfs_export_options: "rw,sync,no_root_squash,no_subtree_check"
 
 # NFS server IP (otomatik olusturulur)
 nfs_server_ip: "{{ hostvars[groups['nfs'][0]]['ansible_host'] }}"
+
+# =============================================================================
+# Multi-Cluster NFS Paths
+# =============================================================================
+# Her cluster icin NFS sub-path tanimlanir.
+# NFS server uzerinde bu dizinler olusturulur ve export edilir.
+# Bu liste nfs-server rolu tarafindan kullanilir.
+#
+# cluster_nfs_subpath degeri group_vars/clusters/<name>.yml icerisinde
+# her cluster icin ayri tanimlanir. Bu liste ise NFS server'in bilmesi
+# gereken TUM cluster path'lerini icerir.
+# =============================================================================
+nfs_cluster_paths:
+  - name: "production"
+    subpath: "production"
+  - name: "staging"
+    subpath: "staging"
 
 # NFS paketleri
 nfs_server_packages:

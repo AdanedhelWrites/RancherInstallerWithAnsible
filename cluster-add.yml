@@ -1,0 +1,228 @@
+---
+# =============================================================================
+#  InfrastructureBuilder - Yeni Cluster Ekleme Playbook
+# =============================================================================
+#  Mevcut Rancher + NFS altyapisina yeni bir cluster ekler.
+#  Rancher Server ve NFS Server zaten kurulu olmalidir (site.yml ile).
+#
+#  Kullanim:
+#    ansible-playbook -i inventory.ini cluster-add.yml \
+#      --extra-vars "target_cluster=staging" --ask-vault-pass
+#
+#  Onkosal:
+#    1. inventory.ini'ye cluster_<NAME>_masters ve cluster_<NAME>_workers eklenmis
+#    2. group_vars/clusters/<NAME>.yml olusturulmus
+#    3. group_vars/nfs.yml'deki nfs_cluster_paths listesine eklenmis
+#    4. Rancher server ve NFS server zaten calisiyor
+#
+#  Bu playbook su adimlari calistirir:
+#    Phase 1: OS hazirlik (yeni cluster node'lari)
+#    Phase 2: Docker kurulumu (yeni cluster node'lari)
+#    Phase 3: Firewall (yeni cluster node'lari)
+#    Phase 5a: Cluster olusturma (Rancher API)
+#    Phase 5b: Master + Worker node registration
+#    Phase 5c: kubectl + Helm kurulumu
+#    Phase 6: NFS server guncelle (yeni sub-dizin ekle)
+#    Phase 7: NFS client (yeni node'lar)
+#    Phase 8: NFS provisioner (yeni cluster)
+# =============================================================================
+
+# -- Validasyon --
+- name: "VALIDATE | Degiskenleri kontrol et"
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  tags: [always]
+  tasks:
+    - name: "target_cluster degiskeni gerekli"
+      assert:
+        that:
+          - target_cluster is defined
+          - target_cluster | length > 0
+        fail_msg: |
+          HATA: target_cluster degiskeni tanimlanmamis!
+          Kullanim: ansible-playbook -i inventory.ini cluster-add.yml --extra-vars "target_cluster=<CLUSTER_ADI>"
+        success_msg: "Hedef cluster: {{ target_cluster }}"
+
+    - name: "Cluster gruplarinin varligini kontrol et"
+      assert:
+        that:
+          - "'cluster_' ~ target_cluster ~ '_masters' in groups"
+          - "'cluster_' ~ target_cluster ~ '_workers' in groups"
+        fail_msg: |
+          HATA: Cluster '{{ target_cluster }}' icin inventory gruplari bulunamadi!
+          Beklenen gruplar:
+            - cluster_{{ target_cluster }}_masters
+            - cluster_{{ target_cluster }}_workers
+          Lutfen inventory.ini dosyasini kontrol edin.
+
+    - name: "Cluster degiskenlerini set et"
+      set_fact:
+        _masters_group: "cluster_{{ target_cluster }}_masters"
+        _workers_group: "cluster_{{ target_cluster }}_workers"
+        _cluster_group: "cluster_{{ target_cluster }}_masters:cluster_{{ target_cluster }}_workers"
+
+# =============================================
+# PHASE 1: OS Hazirlik (Yeni Cluster Node'lari)
+# =============================================
+- name: "PHASE 1 | OS Hazirlik - {{ target_cluster }} cluster node'lari"
+  hosts: "cluster_{{ target_cluster }}_masters:cluster_{{ target_cluster }}_workers"
+  become: yes
+  tags: [phase1, os, common]
+  roles:
+    - common
+
+# =============================================
+# PHASE 2: Docker Kurulumu (Yeni Cluster Node'lari)
+# =============================================
+- name: "PHASE 2 | Docker Kurulumu - {{ target_cluster }} cluster node'lari"
+  hosts: "cluster_{{ target_cluster }}_masters:cluster_{{ target_cluster }}_workers"
+  become: yes
+  tags: [phase2, docker]
+  roles:
+    - docker
+
+# =============================================
+# PHASE 3: Firewall (Yeni Cluster Node'lari)
+# =============================================
+- name: "PHASE 3 | Firewall - {{ target_cluster }} cluster node'lari"
+  hosts: "cluster_{{ target_cluster }}_masters:cluster_{{ target_cluster }}_workers"
+  become: yes
+  tags: [phase3, firewall]
+  roles:
+    - firewall
+
+# =============================================
+# PHASE 5a: Cluster Olusturma (Rancher API)
+# =============================================
+- name: "PHASE 5a | RKE2 Custom Cluster Olustur: {{ target_cluster }}"
+  hosts: rancher
+  become: yes
+  tags: [phase5, phase5a, cluster]
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  roles:
+    - rancher-cluster
+
+# =============================================
+# PHASE 5b-master: Master Registration (Seri)
+# =============================================
+- name: "PHASE 5b | Master Node'lari Kaydet - {{ target_cluster }} (Seri)"
+  hosts: "cluster_{{ target_cluster }}_masters"
+  become: yes
+  serial: 1
+  tags: [phase5, phase5b, registration, masters]
+  vars:
+    current_masters_group: "cluster_{{ target_cluster }}_masters"
+    current_workers_group: "cluster_{{ target_cluster }}_workers"
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  roles:
+    - node-registration
+
+# =============================================
+# PHASE 5b-worker: Worker Registration (Paralel)
+# =============================================
+- name: "PHASE 5b | Worker Node'lari Kaydet - {{ target_cluster }} (Paralel)"
+  hosts: "cluster_{{ target_cluster }}_workers"
+  become: yes
+  tags: [phase5, phase5b, registration, workers]
+  vars:
+    current_masters_group: "cluster_{{ target_cluster }}_masters"
+    current_workers_group: "cluster_{{ target_cluster }}_workers"
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  roles:
+    - node-registration
+
+# =============================================
+# PHASE 5c: kubectl + Helm (Master1)
+# =============================================
+- name: "PHASE 5c | kubectl ve Helm Kurulumu - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}_masters[0]"
+  become: yes
+  tags: [phase5, phase5c, kubectl, helm]
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  roles:
+    - kubectl-setup
+
+# =============================================
+# PHASE 6: NFS Server Guncelle (Yeni sub-dizin ekle)
+# =============================================
+- name: "PHASE 6 | NFS Server Guncelle (yeni cluster sub-dizini)"
+  hosts: nfs
+  become: yes
+  tags: [phase6, nfs, nfs-server]
+  roles:
+    - nfs-server
+
+# =============================================
+# PHASE 7: NFS Client (Yeni Cluster Node'lari)
+# =============================================
+- name: "PHASE 7 | NFS Client Kurulumu - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}_masters:cluster_{{ target_cluster }}_workers"
+  become: yes
+  tags: [phase7, nfs, nfs-client]
+  roles:
+    - nfs-client
+
+# =============================================
+# PHASE 8: NFS Provisioner (Yeni Cluster)
+# =============================================
+- name: "PHASE 8 | NFS Provisioner Kurulumu - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}_masters[0]"
+  become: yes
+  tags: [phase8, nfs, nfs-provisioner, helm]
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  roles:
+    - nfs-provisioner
+
+# =============================================
+# FINAL: Ozet
+# =============================================
+- name: "FINAL | {{ target_cluster }} Cluster Kurulum Ozeti"
+  hosts: "cluster_{{ target_cluster }}_masters[0]"
+  become: yes
+  tags: [final, summary]
+  vars_files:
+    - "group_vars/clusters/{{ target_cluster }}.yml"
+  tasks:
+    - name: "FINAL | Cluster node durumlarini al"
+      command: kubectl get nodes -o wide
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: final_nodes
+      changed_when: false
+
+    - name: "FINAL | StorageClass durumunu al"
+      command: kubectl get sc
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: final_sc
+      changed_when: false
+
+    - name: "============================================"
+      debug:
+        msg: |
+          ============================================
+           CLUSTER EKLEME TAMAMLANDI: {{ cluster_name }}
+          ============================================
+
+          Rancher Server: {{ hostvars[groups['rancher'][0]]['rancher_server_url'] }}
+          Cluster: {{ cluster_name }}
+          Kubernetes: {{ kubernetes_version }}
+          CNI: {{ cni_plugin }}
+          NFS Server: {{ nfs_server_ip }}:{{ nfs_path }}/{{ cluster_nfs_subpath }}
+          StorageClass: nfs-client (default)
+
+          --- CLUSTER NODES ---
+          {{ final_nodes.stdout }}
+
+          --- STORAGE CLASSES ---
+          {{ final_sc.stdout }}
+
+          ============================================
+           Cluster '{{ cluster_name }}' basariyla eklendi!
+          ============================================

@@ -1,11 +1,13 @@
 ---
 # =============================================================================
-# Master Node Degiskenleri
+# Master Node Degiskenleri (Tum cluster'lar icin ortak)
+# =============================================================================
+# cluster_name degiskeni artik group_vars/clusters/<name>.yml'den gelir
+# Bu dosya tum cluster'larin paylastigi varsayilan K8s/RKE2 ayarlarini icerir
 # =============================================================================
 
 # Kubernetes / RKE2
 kubernetes_version: "v1.30.5+rke2r1"
-cluster_name: "production-cluster"
 
 # CNI - Canal secildi (Flannel yerine)
 # Neden: NetworkPolicy destegi, zero-trust, CIS benchmark uyumu
