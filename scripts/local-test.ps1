@@ -79,7 +79,8 @@ if ($Destroy) {
 }
 
 Write-Host "==> [1/5] vagrant up" -ForegroundColor Cyan
-if (-not $SkipUp) { Invoke-Vagrant @("up", "--provider", "hyperv") }
+# --provision: yarim kalmis bir kurulumun eksik adimlari da tamamlanir
+if (-not $SkipUp) { Invoke-Vagrant @("up", "--provider", "hyperv", "--provision") }
 
 Write-Host "==> [2/5] VM IP adresleri okunuyor" -ForegroundColor Cyan
 $ips = @{}

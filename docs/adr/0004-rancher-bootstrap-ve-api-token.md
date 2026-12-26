@@ -19,6 +19,8 @@ login denedigi icin 401 aliyordu.
    uzerinden degil) okunur ve `{{ rancher_data_dir }}/infra-ca.pem` dosyasina
    yazilir. Tum API cagrilari ve node'daki script indirme bu CA ile dogrulanir;
    TLS dogrulamasi hicbir yerde kapatilmaz.
+   `server-url` da ayni yerel kanaldan, ilk API cagrisindan once ayarlanir:
+   Rancher sunucu IP'sini sertifikasina ancak bu ayardan sonra ekler.
 4. API token `{{ rancher_data_dir }}/infra-api-token` dosyasina `0600` ile
    yazilir. `ttl: 0` istense de Rancher omru `auth-token-max-ttl-minutes`
    (varsayilan 90 gun) ile sinirlar.

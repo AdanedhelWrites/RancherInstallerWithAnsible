@@ -181,6 +181,13 @@ deneme sonucu bulunan hatalar. Yukaridaki eski metinle celisirse bu bolum gecerl
 | Varsayilan/test sifreleri kodda | Varsayilan yok; test sifreleri rastgele |
 | Docker 27.1.0 (CVE-2024-41110), Rancher 2.12.2 | Docker 29.10.2, Rancher 2.16.0, K8s v1.36.6, Helm 3.22.2 |
 
-Gercek Rancher'da dogrulanan: Phase 4, 5a, ikinci calistirma (changed=0), token
-yenileme, node kaydi (systemd adimina kadar), tek cluster ve tam reset.
-Henuz dogrulanmayan: Phase 1-3, RKE2'nin ayaga kalkmasi, Phase 5c-8, Hyper-V akisi.
+Hyper-V uzerinde ilk uctan uca kurulum (2026-12-26, Ubuntu 22.04, 4 VM) iki hata daha gosterdi:
+
+| Sorun | Duzeltme |
+|-------|----------|
+| Rancher sertifikasinda sunucu IP'si yok; TLS dogrulamasi Phase 4'te takiliyordu | `server-url` ilk cagridan once container icinden ayarlanir |
+| Vagrant box'u DNSSEC=yes ile geliyor; VM'de isim cozumleme calismiyordu | Provisioning'de DNSSEC=no |
+
+O kurulumda Phase 0-8 hatasiz tamamlandi (server-url elle ayarlanarak): iki node `Ready`
+(v1.36.6+rke2r2), test PVC `Bound`. Duzeltilmis kodla mudahalesiz kurulum ve ikinci
+calistirma henuz dogrulanmadi.

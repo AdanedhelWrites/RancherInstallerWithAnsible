@@ -3,10 +3,10 @@
 # Phase 4: Rancher Server Kurulumu ve API Bootstrap (ADR-0004)
 # =============================================================================
 # 1. Rancher container'i calistir (CATTLE_BOOTSTRAP_PASSWORD ile)
-# 2. Rancher'in hazir olmasini bekle (/ping)
-# 3. Login: once admin sifresi, olmazsa bootstrap sifresi
-# 4. Bootstrap ile girildiyse admin sifresini degistir
-# 5. Server URL ayarla
+# 2. CA'yi oku ve server-url'i ayarla (container icinden, ag uzerinden degil)
+# 3. Rancher'in hazir olmasini bekle (/ping)
+# 4. Login: once admin sifresi, olmazsa bootstrap sifresi
+# 5. Bootstrap ile girildiyse admin sifresini degistir
 # 6. API token'i hazirla (rancher_api rolu; yoksa / suresi dolduysa yenilenir)
 #
 # TLS: Rancher'in kendi CA'si container icinden (yerel, ag uzerinden degil)
@@ -68,6 +68,32 @@
     owner: root
     group: root
     mode: '0644'
+
+# -- Server URL (yerel kanaldan, ilk API cagrisindan ONCE) --
+# Rancher, sunucu IP'sini sertifikasina ancak server-url ayarlaninca ekler. Ayar API ile
+# yapilamaz: IP sertifikada olmadigi icin TLS dogrulamasi ilk cagrida basarisiz olur.
+- name: "Phase 4 | Mevcut server-url'i oku"
+  ansible.builtin.command: >-
+    docker exec {{ rancher_container_name }}
+    kubectl get settings.management.cattle.io server-url -o jsonpath={.value}
+  register: rancher_current_url
+  changed_when: false
+
+- name: "Phase 4 | server-url'i ayarla"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ rancher_container_name }}"
+      - kubectl
+      - patch
+      - settings.management.cattle.io
+      - server-url
+      - --type=merge
+      - -p
+      - "{{ {'value': rancher_server_url} | to_json }}"
+  when: rancher_current_url.stdout != rancher_server_url
+  changed_when: true
 
 # -- Rancher Hazirlik Kontrolu --
 - name: "Phase 4 | Rancher'in hazir olmasini bekle (max {{ rancher_wait_timeout }}s)"
@@ -152,21 +178,6 @@
       newPassword: "{{ rancher_admin_password }}"
     status_code: [200, 422]
   when: rancher_first_boot | bool
-  no_log: true
-
-# -- Server URL --
-- name: "Phase 4 | Server URL'i ayarla"
-  ansible.builtin.uri:
-    url: "{{ rancher_server_url }}/v3/settings/server-url"
-    method: PUT
-    ca_path: "{{ rancher_ca_file }}"
-    headers:
-      Authorization: "Bearer {{ rancher_login_token }}"
-    body_format: json
-    body:
-      name: "server-url"
-      value: "{{ rancher_server_url }}"
-    status_code: 200
   no_log: true
 
 # -- API Token (dosyada yoksa veya suresi dolduysa yenilenir) --

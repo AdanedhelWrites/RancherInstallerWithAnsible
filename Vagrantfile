@@ -20,6 +20,7 @@
 # =============================================================================
 
 VAGRANT_BOX = "generic/ubuntu2204"
+VAGRANT_BOX_VERSION = "4.3.12"
 HYPERV_SWITCH = ENV.fetch("INFRA_HYPERV_SWITCH", "Default Switch")
 
 # Bellek profili: INFRA_VM_PROFILE=small -> Hyper-V dinamik bellek, baslangic ~8 GB,
@@ -36,6 +37,7 @@ NODES = [
 
 Vagrant.configure("2") do |config|
   config.vm.box = VAGRANT_BOX
+  config.vm.box_version = VAGRANT_BOX_VERSION
   config.vm.box_check_update = false
 
   # SMB synced folder Hyper-V'de sorunlu; proje local-test.ps1 ile yuklenir
@@ -61,6 +63,11 @@ Vagrant.configure("2") do |config|
         #!/bin/bash
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
+
+        # Box DNSSEC=yes ile gelir; sabit DNS sunuculariyla isim cozumleme tamamen durur.
+        # Ubuntu varsayilanina (no) donulur. netplan'a dokunulmaz: IP degisir, baglanti kopar.
+        sed -i 's/^DNSSEC=.*/DNSSEC=no/' /etc/systemd/resolved.conf
+        systemctl restart systemd-resolved
 
         apt-get update -qq
         apt-get install -y -qq curl wget git unzip software-properties-common \
