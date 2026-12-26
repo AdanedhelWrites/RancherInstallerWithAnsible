@@ -48,7 +48,7 @@
       done
       journalctl -u rancher-system-agent -u rke2-server -u rke2-agent --since '-{{ rke2_ready_timeout }}s' --no-pager -o cat \
         | grep -E 'level=(error|fatal)|\[(ERROR|FATAL)\]' \
-        | sed -E 's/K10[0-9a-f]+::[^ "]+/***/g; s/([Tt]oken|[Pp]assword)[=: ]+[^ "]+/\1=***/g' \
+        | sed -E 's/K10[0-9a-f]+::[^ "]+/***/g; s/bearer +[^ ",}]+/***/Ig; s/(token|password|passwd|secret|authorization)([\\"]* *[=:] *)([\\]*"[^"]*"|[^ ,}]+)/\1\2***/Ig; s#://[^/@ ]+@#://***@#g' \
         | cut -c1-300 | tail -n 5 || true
   loop: "{{ missing_hosts }}"
   delegate_to: "{{ item }}"

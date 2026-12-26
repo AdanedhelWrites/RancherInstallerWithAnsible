@@ -22,3 +22,6 @@ nul
 .idea/
 *.swp
 *.swo
+
+# archify calisma dosyalari
+.archify/

@@ -35,8 +35,8 @@ NODES = [
   { name: "worker1", cpus: 2, memory: SMALL ? 1536 : 4096, maxmemory: SMALL ? 1792 : 4096, is_rancher: false },
   # Node ekleme testi icin; "vagrant up" ile acilmaz, adiyla acilir: vagrant up worker2 --provider hyperv
   { name: "worker2", cpus: 2, memory: SMALL ? 1536 : 4096, maxmemory: SMALL ? 1792 : 4096, is_rancher: false, extra: true },
-  { name: "master2", cpus: 2, memory: SMALL ? 2048 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
-  { name: "master3", cpus: 2, memory: SMALL ? 2048 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
+  { name: "master2", cpus: 2, memory: SMALL ? 2560 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
+  { name: "master3", cpus: 2, memory: SMALL ? 2560 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
 ]
 
 Vagrant.configure("2") do |config|

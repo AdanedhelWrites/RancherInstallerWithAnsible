@@ -202,4 +202,8 @@ Duzeltilmis kodla sifirdan, elle mudahalesiz kurulum (2026-12-27, ayni ortam):
 Ikinci calistirmadaki 4 degisiklik: test PVC'nin olusturulup silinmesi (2) ve kubeconfig'in
 kopyalanip server adresinin yeniden yazilmasi (2). Dosyanin son hali degismez.
 
-VM'ler uzerinde henuz dogrulanmayanlar: `reset.yml`, `cluster-add.yml`, birden fazla master, Ubuntu 24.04.
+2026-12-27, calisan cluster'a node ekleme (Hyper-V, `small` profil): `add-node.sh` + `cluster-add.yml` ile once bir worker, sonra ikinci master eklendi; iki calistirma da `failed=0`, dort node `Ready`, eski node'lar yeniden kaydedilmedi. Kapali port, SSH, sudo, DNS ve 8472/udp bilerek bozularak hata mesajlari dogrulandi.
+
+2 GB ile acilan ikinci master'da bellek yetmedi: kubelet yonetim pod'larini `UnexpectedAdmissionError` ile reddetti, `rke2-server` yeniden baslatilinca etcd acilamadi ve iki uyeli etcd cogunlugu kaybettigi icin API durdu. Bellek artinca duzeldi; `small` profilde ek master'lar artik 2,5 GB ile aciliyor (bu yeni deger VM'de denenmedi).
+
+VM'ler uzerinde henuz dogrulanmayanlar: `reset.yml`, `cluster-add.yml` ile yeni cluster ekleme, 3 master, Ubuntu 24.04.

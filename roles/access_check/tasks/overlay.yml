@@ -26,10 +26,16 @@
         why: "Node'lar arasi pod trafigi (VXLAN) calismiyor; pod'lar DNS ve servislere ulasamaz"
         listening: true
         fix: >-
-          {{ item.split('=')[0] }} ile {{ inventory_hostname }} ({{ ansible_host }}) arasinda iki yonde
-          {{ '4789' if cni_plugin == 'calico' else '8472' }}/udp erisimini acin:
-          sudo ufw allow {{ '4789' if cni_plugin == 'calico' else '8472' }}/udp
+          {{ access_peer.inventory_hostname }} ({{ access_peer.ansible_host }}) ile {{ inventory_hostname }} ({{ ansible_host }})
+          arasinda iki yonde {{ access_vxlan }}/udp erisimini acin.
+          {{ access_peer.inventory_hostname }} uzerinde: sudo ufw allow from {{ ansible_host }} to any port {{ access_vxlan }} proto udp ;
+          {{ inventory_hostname }} uzerinde: sudo ufw allow from {{ access_peer.ansible_host }} to any port {{ access_vxlan }} proto udp
         service_hint: "CoreDNS pod'unu kontrol edin: kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide"
+  vars:
+    access_vxlan: "{{ '4789' if cni_plugin == 'calico' else '8472' }}"
+    access_peer: >-
+      {{ groups[cluster_group] | map('extract', hostvars)
+         | selectattr('k8s_node_name', 'equalto', item.split('=')[0]) | first }}
   loop: "{{ access_dns_pods.stdout_lines }}"
   register: access_overlay
 

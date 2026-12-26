@@ -1,120 +1,25 @@
 # InfrastructureBuilder
 
-Rancher + RKE2 Kubernetes + NFS Provisioner altyapisini **sifirdan, tek komutla** kuran, tekrar calistirilabilir Ansible otomasyon projesidir.
+Bos Ubuntu sunuculardan **tek komutla** Rancher + Kubernetes (RKE2) + kalici disk (NFS) altyapisi kurar. Sonradan worker, master veya yeni cluster eklemek de tek komuttur.
 
-- Kac cluster olursa olsun **yalnizca inventory** tanimlanir; `site.yml` cluster adi icermez.
-- Her phase idempotent'tir: `site.yml` ikinci kez calistirildiginda hicbir seyi bozmaz.
-- Mevcut altyapiya cluster eklemek iki komuttur (`add-cluster.sh` + `cluster-add.yml`).
-- Lokal test (Hyper-V) host tarafinda tek PowerShell komutuyla uctan uca kosar.
+![Ansible, Rancher sunucusundan calisir: Rancher'da cluster'i olusturur, master ve worker'lari SSH ile kurar; node'lar Rancher'a kaydolur ve NFS disklerini kullanir](docs/diagrams/infrastructure.svg)
 
-Mimari kararlar ve gerekceleri: [docs/adr/](docs/adr/README.md). Tasarim: [docs/superpowers/specs/](docs/superpowers/specs/2026-11-05-full-automation-design.md).
+| Ozellik | Ne saglar |
+|---|---|
+| **Istediginiz kadar node** | 1, 3 veya 5 master; worker ve cluster sayisi serbest. Yalnizca IP'leri yazarsiniz |
+| **Anlasilir hatalar** | Eksik port, SSH, sudo veya internet izni; kaynak, hedef ve cozum komutuyla gosterilir |
+| **Tekrar calistirilabilir** | Ayni komut ikinci kez calisinca kurulu olani bozmaz, eksigi tamamlar |
+| **Guvenli varsayilanlar** | TLS dogrulanir, varsayilan sifre yoktur, NFS yalnizca ilgili cluster'a aciktir |
 
----
-
-## Ne Yapar?
-
-Bos Ubuntu 22.04 / 24.04 sunuculari uzerinde:
-
-| Bilesen | Aciklama |
-|---------|----------|
-| **Docker CE 29.10** | Rancher host + tum node'lara version-pinned kurulum (paket adi OS surumunden turetilir) |
-| **Rancher v2.16.0** | Dedicated sunucuda Docker container; API uzerinden otomatik bootstrap, API token (suresi dolunca yenilenir) |
-| **RKE2 Kubernetes** | Her cluster Rancher API ile Custom Cluster olarak olusturulur, node'lar otomatik kaydedilir |
-| **Canal CNI** | NetworkPolicy destegi (ADR-0002); cluster bazinda `calico`/`cilium` secilebilir |
-| **NFS Server** | Dedicated sunucuda, cluster basina sub-dizin, yalnizca o cluster'in node'larina acik (ADR-0003) |
-| **NFS Provisioner** | Her cluster'da `nfs-subdir-external-provisioner` (Helm), `nfs-client` StorageClass (default) |
-| **kubectl + Helm** | Her cluster'in ilk master'inda, surumler pinli |
-| **UFW** | Rol bazli firewall kurallari (etcd, RKE2, ingress, NFS, Rancher) |
+**Icindekiler:** [Hizli baslangic](#hizli-baslangic) · [Sunucular ve donanim](#sunucular-ve-donanim) · [Node ekleme](#node-ekleme) · [Cluster ekleme](#cluster-ekleme) · [Erisim kontrolleri](#erisim-kontrolleri) · [Ayarlar](#ayarlar) · [Isletim](#isletim) · [Lokal test](#lokal-test-hyper-v) · [Sorun giderme](#sorun-giderme) · [Proje yapisi](#proje-yapisi)
 
 ---
 
-## Topoloji
+## Hizli baslangic
 
-```
-  Rancher Sunucusu (BU MAKINE)                 NFS Server         Cluster: production      Cluster: staging
-  ┌─────────────────────────────┐             ┌────────────┐      ┌──────────┬──────────┐  ┌──────────┬──────────┐
-  │ Ansible (kontrol makinesi)  │   SSH       │ nfs-server │      │ masters  │ workers  │  │ masters  │ workers  │
-  │ Docker -> Rancher container │ ──────────► │ /mnt/nfsdata/     │ etcd+cp  │ workload │  │ etcd+cp  │ workload │
-  │ /opt/rancher/infra-api-token│             │   production/     │ kubectl  │ nfs-common  │ kubectl  │          │
-  │ ansible_connection=local    │             │   staging/        │ helm     │          │  │ helm     │          │
-  └─────────────────────────────┘             └────────────┘      └──────────┴──────────┘  └──────────┴──────────┘
-```
+Butun komutlar **Rancher sunucusunda** calisir; diger sunuculara oradan SSH ile baglanilir.
 
-Ansible, Rancher sunucusu uzerinden calistirilir (ADR-0001). Rancher kendisine `ansible_connection=local` ile baglanir, diger sunuculara `~/.ssh/cluster_key` ile SSH yapar.
-
----
-
-## Onkosuller
-
-| Sunucu | OS | CPU | RAM | Disk | Not |
-|--------|----|-----|-----|------|-----|
-| Rancher | Ubuntu 22.04/24.04 | 2 | 4 GB | 20 GB | passwordless sudo, internet erisimi |
-| NFS | Ubuntu 22.04/24.04 | 2 | 4 GB | ihtiyaca gore | |
-| Master | Ubuntu 22.04/24.04 | 4 | 8 GB | 50 GB | 1, 3 veya 5 adet (production: 3) |
-| Worker | Ubuntu 22.04/24.04 | 2 | 4 GB | 50 GB | |
-
-- Tum sunucular ayni ag'da; uzak sunuculara sudo yetkili bir kullaniciyla (varsayilan `ubuntu`) SSH erisimi.
-- Rancher sifreleri en az 12 karakter.
-
----
-
-## Proje Yapisi
-
-```
-InfrastructureBuilder/
-├── ansible.cfg
-├── inventory.ini                 # ORNEK; generate-inventory.sh ile uretilir
-├── site.yml                      # Ana orchestrator (Phase 0-8), cluster adi icermez
-├── cluster-add.yml               # Mevcut altyapiya cluster ekler (-e target_cluster=<ad>)
-├── reset.yml                     # Test dongusu icin ortami sifirlar (-e confirm_reset=yes)
-├── tasks/reset-guard.yml         # reset.yml guvenlik kontrolu
-├── requirements.yml              # ansible.posix, community.general
-├── group_vars/
-│   ├── all/                      # Her host'a uygulanir (ADR-0007)
-│   │   ├── main.yml              #   timezone, sysctl, cluster kesif ifadeleri
-│   │   ├── docker.yml            #   docker_version
-│   │   ├── kubernetes.yml        #   kubernetes_version, cni_plugin, etcd, helm/kubectl surumleri
-│   │   ├── nfs.yml               #   nfs_path, nfs_allowed_cidr (generate-inventory.sh gunceller)
-│   │   ├── rancher.yml           #   rancher_version, sifre referanslari, token dosyasi
-│   │   ├── vault.yml             #   (gitignore) vault_* sifreler - ansible-vault ile olusturun
-│   │   └── vault.yml.example
-│   ├── cluster_production.yml    # cluster_production grubuna: cluster_name, cluster_nfs_subpath, override'lar
-│   └── cluster_staging.yml
-├── roles/
-│   ├── preflight/                # Phase 0: OS, inventory tutarliligi, sifre kontrolu
-│   ├── common/                   # Phase 1: swap, sysctl, chrony, /etc/hosts
-│   ├── docker/                   # Phase 2
-│   ├── firewall/                 # Phase 3: UFW
-│   ├── rancher_server/           # Phase 4: container, CA, bootstrap, API token
-│   ├── rancher_api/              # Yardimci: token dosyasini okur (rancher_cluster, node_registration kullanir)
-│   ├── rancher_cluster/          # Phase 5a: her cluster icin API ile olusturma (loop)
-│   ├── node_registration/        # Phase 5b: token'i API'den alir, system-agent kurar
-│   ├── kubectl_setup/            # Phase 5c
-│   ├── nfs_server/               # Phase 6: sub-dizinler inventory'den
-│   ├── nfs_client/               # Phase 7
-│   └── nfs_provisioner/          # Phase 8: Helm + test PVC
-├── scripts/
-│   ├── bootstrap-control-node.sh # Rancher host: Ansible (PPA), sshpass, SSH key
-│   ├── generate-inventory.sh     # Interaktif veya IB_* env ile inventory + cluster group_vars
-│   ├── distribute-ssh-keys.sh    # Inventory'deki hostlara ssh-copy-id
-│   ├── add-cluster.sh            # Inventory'ye cluster ekler
-│   ├── setup-local-test.sh       # Vagrant VM icinde test hazirligi
-│   ├── prepare-host.ps1          # Windows host tek seferlik hazirlik (Vagrant, Hyper-V Administrators)
-│   ├── local-test.ps1            # Host (Windows) tarafindan uctan uca lokal test
-│   ├── lint.sh                   # syntax-check + ansible-lint + shellcheck (Docker ile)
-│   └── lib/common.sh
-├── tools/lint.Dockerfile
-├── Vagrantfile                   # Hyper-V, 4 VM
-└── docs/adr/                     # Mimari kararlar
-```
-
----
-
-## Kurulum (Gercek Sunucular)
-
-Tum komutlar **Rancher sunucusunda** calistirilir.
-
-### 1. Kontrol makinesini hazirla (tek seferlik)
+**1. Projeyi alin, Ansible'i kurun**
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git
@@ -122,17 +27,43 @@ git clone <REPO_URL> InfrastructureBuilder && cd InfrastructureBuilder
 ./scripts/bootstrap-control-node.sh
 ```
 
-Ansible'i resmi PPA'dan kurar, collection'lari dogrular, `~/.ssh/cluster_key` olusturur ve passwordless sudo'yu kontrol eder.
-
-### 2. Inventory olustur
+**2. Sunucularinizi tanimlayin** (IP'leri sorar)
 
 ```bash
 ./scripts/generate-inventory.sh
 ```
 
-Sorulan bilgiler: bu sunucunun IP'si, SSH kullanici/key, NFS IP/dizin/CIDR, cluster sayisi ve her cluster icin master/worker IP'leri. Uretilenler: `inventory.ini`, `group_vars/cluster_<ad>.yml`; `group_vars/all/nfs.yml` icinde `nfs_path`/`nfs_allowed_cidr` guncellenir.
+**3. SSH key'i dagitin**
 
-Non-interaktif (CI/otomasyon):
+```bash
+./scripts/distribute-ssh-keys.sh --password
+```
+
+Sifre gonderilmeden once sunucularin parmak izleri gosterilir ve onayiniz istenir.
+
+**4. Rancher sifrelerini belirleyin** (en az 12 karakter)
+
+```bash
+ansible-vault create group_vars/all/vault.yml
+```
+
+```yaml
+vault_rancher_bootstrap_password: "<sifre>"
+vault_rancher_admin_password: "<sifre>"
+```
+
+**5. Kurun**
+
+```bash
+ansible-playbook site.yml --ask-vault-pass
+```
+
+Bittiginde Rancher adresi ve node'larin durumu ekrana yazilir. 4 sunuculu test ortaminda kurulum yaklasik 8 dakika surer; sure sunucu sayisina ve internet hizina baglidir.
+
+<details>
+<summary>Soru sormadan inventory uretmek (otomasyon icin)</summary>
+
+`<ad>=<master'lar>/<worker'lar>`, cluster'lar `;` ile ayrilir:
 
 ```bash
 IB_RANCHER_IP=10.0.0.10 IB_NFS_IP=10.0.0.15 \
@@ -140,227 +71,241 @@ IB_CLUSTERS="production=10.0.0.11,10.0.0.12,10.0.0.13/10.0.0.21,10.0.0.22;stagin
 ./scripts/generate-inventory.sh
 ```
 
-### 3. SSH key'i dagit
-
-```bash
-./scripts/distribute-ssh-keys.sh --password     # sifre bir kez sorulur (sshpass)
-ansible all -m ping
-```
-
-Script, sifreyi gondermeden once sunucularin SSH parmak izlerini gosterip onay ister. Onaylananlar `~/.ssh/known_hosts`'a yazilir ve Ansible sonraki baglantilarda bunlari dogrular.
-
-### 4. Sifreleri ayarla (Ansible Vault)
-
-```bash
-ansible-vault create group_vars/all/vault.yml
-```
-
-Icerik (ornek `group_vars/all/vault.yml.example`):
-
-```yaml
-vault_rancher_bootstrap_password: "<en az 12 karakter>"
-vault_rancher_admin_password: "<en az 12 karakter>"
-```
-
-### 5. Kurulumu baslat
-
-```bash
-ansible-playbook site.yml --ask-vault-pass
-```
-
-| Phase | Islem | Hedef | Mod |
-|-------|-------|-------|-----|
-| 0 | Preflight (OS, inventory, sifre, RAM) | Tum sunucular | Paralel |
-| 1 | OS hazirlik (swap, sysctl, chrony, /etc/hosts) | Tum sunucular | Paralel |
-| 2 | Docker CE | Rancher + node'lar | Paralel |
-| 3 | UFW firewall | Tum sunucular | Paralel |
-| 4 | Rancher container + bootstrap + API token | Rancher | Tek |
-| 5a | RKE2 Custom Cluster olusturma (tum cluster'lar) | Rancher | Loop |
-| 5b | Master kaydi (etcd quorum icin seri), worker kaydi (paralel) | Node'lar | Seri / Paralel |
-| 5c | kubectl + Helm | Her cluster'in ilk master'i | Tek |
-| 6 | NFS server (tum cluster sub-dizinleri) | NFS | Tek |
-| 7 | NFS client | Tum node'lar | Paralel |
-| 8 | NFS provisioner + test PVC | Her cluster'in ilk master'i | Tek |
-
-Sonunda her cluster icin ozet (node'lar, StorageClass) ve Rancher URL'si gosterilir.
+</details>
 
 ---
 
-## Cluster Ekleme (Mevcut Altyapiya)
+## Sunucular ve donanim
+
+Proje **sunuculari olusturmaz**, sizin verdiginiz sunuculari kurar. CPU, RAM ve diski sunucuyu acarken siz belirlersiniz; kurulum sunucuda ne varsa onu kullanir.
+
+| Sunucu | Adet | CPU | RAM | Disk |
+|--------|------|-----|-----|------|
+| Rancher | 1 | 2 | 4 GB | 20 GB |
+| NFS | 1 | 2 | 4 GB | ihtiyaca gore |
+| Master | 1, 3 veya 5 | 4 | 8 GB | 50 GB |
+| Worker | en az 1 | 2 | 4 GB | 50 GB |
+
+Bunlar onerilen degerlerdir. RAM alt sinirin altindaysa Phase 0 uyarir ama durmaz; sinirlar `preflight_min_memory_mb` ile degisir. CPU ve disk denetlenmez.
+
+**Gerekenler**
+
+- Ubuntu 22.04 veya 24.04 (testler 22.04 uzerinde yapildi).
+- **Sabit IP.** IP'si degisen node cluster'dan kopar.
+- Sudo yetkili bir kullaniciyla SSH erisimi ve internet cikisi.
+
+**Neden tek sayida master?** etcd cogunlukla karar verir: 3 master 1 kaybi, 5 master 2 kaybi kaldirir. 2 master'da biri giderse cluster durur; bu, 1 master'dan daha dayanikli degildir.
+
+---
+
+## Node ekleme
+
+Calisan cluster'a worker veya master:
 
 ```bash
-./scripts/add-cluster.sh                       # veya: ./scripts/add-cluster.sh dev 10.0.0.51 10.0.0.61,10.0.0.62
+./scripts/add-node.sh production worker 10.0.0.23              # birden fazlasi virgulle ayrilir
+./scripts/add-node.sh production master 10.0.0.12,10.0.0.13    # 1 master'dan 3'e
+```
+
+```bash
+./scripts/distribute-ssh-keys.sh --cluster production --password
+ansible-playbook cluster-add.yml -e target_cluster=production --ask-vault-pass
+```
+
+Kayitli node'lar yeniden kaydedilmez, NFS izni yeni node icin otomatik acilir. Komut, yeni node `Ready` olmadan basarili bitmez.
+
+---
+
+## Cluster ekleme
+
+```bash
+./scripts/add-cluster.sh dev 10.0.0.51 10.0.0.61,10.0.0.62     # <ad> <master'lar> <worker'lar>
 ./scripts/distribute-ssh-keys.sh --cluster dev --password
 ansible-playbook cluster-add.yml -e target_cluster=dev --ask-vault-pass
 ```
 
-`add-cluster.sh` yalnizca `inventory.ini` (cluster gruplari + `masters/workers:children`) ve `group_vars/cluster_dev.yml` dosyasina dokunur. `site.yml`, NFS listesi ve Rancher tarafi cluster'i inventory'den otomatik gorur (ADR-0005). `cluster-add.yml` Phase 1-3'u sadece yeni node'larda, 5a-8'i yeni cluster icin calistirir; NFS server'da yeni sub-dizin eklenir.
-
-### Cluster bazinda override
-
-`group_vars/cluster_<ad>.yml` icinde global degerler ezilebilir:
+Yeni cluster ayni Rancher ve NFS sunucusunu kullanir, diger cluster'lara dokunulmaz. Surum veya ag eklentisi cluster bazinda degisebilir (`group_vars/cluster_dev.yml`):
 
 ```yaml
-cluster_name: "staging"
-cluster_nfs_subpath: "staging"
-kubernetes_version: "v1.35.10+rke2r1"   # sadece bu cluster
-cni_plugin: "calico"
+cluster_name: "dev"
+cluster_nfs_subpath: "dev"
+kubernetes_version: "v1.35.10+rke2r1"
 ```
 
 ---
 
-## Secici Calistirma
+## Erisim kontrolleri
+
+Eksik izinler, node'lar kaydedilmeden once tek listede gosterilir:
+
+```text
+1) production-worker1 (10.0.0.21) -> rancher1 (10.0.0.10), TCP 443: ERISIM YOK (zaman asimi, trafik engelleniyor)
+    Neden:   Node, Rancher'a bu porttan kaydolur ve surekli bagli kalir
+    Cozum:   production-worker1 (10.0.0.21) kaynagindan Rancher sunucusuna (10.0.0.10) TCP 443 erisimini acin.
+```
+
+Ag ekibinden isteyeceginiz izinler:
+
+| Kaynak | Hedef | Port |
+|--------|-------|------|
+| Rancher sunucusu | Tum sunucular | 22/tcp |
+| Rancher sunucusu ve node'lar | Internet | 443/tcp, DNS |
+| Tum node'lar | Rancher | 443/tcp |
+| Tum node'lar | Master'lar | 9345, 6443/tcp |
+| Master'lar | Master'lar | 2379, 2380/tcp |
+| Tum node'lar | Tum node'lar | 10250/tcp, 8472/udp |
+| Tum node'lar | NFS | 2049, 111, 20048/tcp |
+
+Sunuculardaki UFW kurallarini kurulum acar; aradaki ag guvenlik duvari veya security group sizin sorumlulugunuzdadir. SSH key, sifresiz sudo ve node'lar arasi pod agi da denetlenir.
+
+Kurulu ortamda yalnizca erisimi denetlemek icin (hicbir seyi degistirmez):
 
 ```bash
-ansible-playbook site.yml --tags phase4                          # sadece Rancher
-ansible-playbook site.yml --tags phase5                          # 5a+5b+5c tum cluster'lar
-ansible-playbook site.yml --tags phase5,phase8 --limit cluster_staging,rancher
-ansible-playbook site.yml --tags phase6,phase7,phase8            # NFS zinciri
-ansible-playbook site.yml --limit cluster_production --tags phase1,phase3
+ansible-playbook site.yml --tags access --ask-vault-pass
 ```
 
-Not: Phase 5b node kaydi, token'i ve Rancher CA'sini API'den kendisi alir; Phase 5a onceden calismis olmali (cluster Rancher'da tanimli). RKE2'nin ayaga kalkmasi Phase 5c'de beklenir, cunku Rancher init node'u ancak etcd + control-plane + worker rolleri kaydolduktan sonra baslatir. Phase 4 API token'ini `/opt/rancher/infra-api-token` dosyasina yazar; sonraki tum playbook'lar oradan okur. Rancher token omrunu 90 gunle sinirlar; suresi dolunca Phase 4 ve 5a token'i otomatik yeniler (ADR-0004).
+Internet yerine ic ayna kullaniyorsaniz `group_vars/all/main.yml` icine `access_internet_docker_hosts: []` ve `access_internet_first_master: []` yazin.
 
 ---
 
-## Sifirlama (Test Dongusu)
+## Kurulumun adimlari
+
+| Phase | Ne yapar | Nerede |
+|-------|----------|--------|
+| 0 | SSH, sudo, internet, OS, inventory ve sifre kontrolu | Tum sunucular |
+| 1 | Swap, kernel ayarlari, saat, `/etc/hosts` | Tum sunucular |
+| 2 | Docker | Rancher + node'lar |
+| 3 | UFW firewall | Tum sunucular |
+| 4 | Rancher container'i, sifre, API token | Rancher |
+| 5 | Node'larin Rancher, NFS ve birbirine erisimi | Node'lar |
+| 5a | Cluster'lari Rancher API ile olusturma | Rancher |
+| 5b | Node kaydi (master'lar sirayla, worker'lar birlikte) | Node'lar |
+| 5c | Tum node'larin `Ready` olmasi, kubectl ve Helm | Ilk master |
+| 5d | Node'lar arasi pod agi kontrolu | Node'lar |
+| 6 | NFS sunucusu, cluster basina ayri dizin | NFS |
+| 7 | NFS istemcisi | Node'lar |
+| 8 | `nfs-client` StorageClass ve test diski | Ilk master |
+
+Tek bir bolumu calistirmak icin:
 
 ```bash
-ansible-playbook reset.yml -e confirm_reset=yes -e reset_clusters=staging   # tek cluster; Rancher ve digerleri calisir
-ansible-playbook reset.yml -e confirm_reset=yes                             # tum node'lar + Rancher container
-ansible-playbook reset.yml -e confirm_reset=yes -e reset_rancher_data=true -e reset_nfs_data=true   # her sey
+ansible-playbook site.yml --tags phase4 --ask-vault-pass                 # yalnizca Rancher
+ansible-playbook site.yml --tags phase6,phase7,phase8 --ask-vault-pass   # NFS zinciri
 ```
 
-`reset.yml` `--limit` ile calismaz; kapsam yalnizca `reset_clusters` ile secilir.
+---
+
+## Ayarlar
+
+| Ayar | Degisken | Dosya (`group_vars/all/`) |
+|------|----------|---------------------------|
+| Rancher surumu | `rancher_version: "v2.16.0"` | `rancher.yml` |
+| Kubernetes surumu | `kubernetes_version: "v1.36.6+rke2r2"` | `kubernetes.yml` |
+| Ag eklentisi | `cni_plugin: "canal"` | `kubernetes.yml` |
+| Helm surumu | `helm_version: "v3.22.2"` | `kubernetes.yml` |
+| Docker surumu | `docker_version: "29.10.2"` | `docker.yml` |
+| NFS dizini | `nfs_path` | `nfs.yml` |
+| NFS kapsami | `nfs_export_scope`: `cluster_nodes` veya `cidr` | `nfs.yml` |
+| RAM uyari sinirlari | `preflight_min_memory_mb` | `main.yml` |
+| UFW'yi kapatma | `firewall_enabled: false` | inventory veya `-e` |
+
+> **Rancher surumu secerken:** her ana surumun son yamalari yalnizca ucretli Rancher Prime'da yayimlanir. Surumun [Docker Hub](https://hub.docker.com/r/rancher/rancher/tags)'da oldugunu dogrulayin.
 
 ---
 
-## Konfigurasyon
+## Isletim
 
-| Ayar | Dosya | Degisken |
-|------|-------|----------|
-| Docker surumu | `group_vars/all/docker.yml` | `docker_version: "29.10.2"` |
-| Kubernetes surumu | `group_vars/all/kubernetes.yml` | `kubernetes_version: "v1.36.6+rke2r2"` |
-| CNI | `group_vars/all/kubernetes.yml` | `cni_plugin: canal` (canal, calico, cilium, flannel) |
-| Helm surumu | `group_vars/all/kubernetes.yml` | `helm_version: "v3.22.2"` |
-| Rancher surumu | `group_vars/all/rancher.yml` | `rancher_version: "v2.16.0"` |
-| NFS dizin / CIDR | `group_vars/all/nfs.yml` | `nfs_path`, `nfs_allowed_cidr` |
-| Firewall kapat | inventory veya `-e` | `firewall_enabled: false` |
-| NFS mountd portu | `group_vars/all/nfs.yml` | `nfs_mountd_port: 20048` |
-| NFS export kapsami | `group_vars/all/nfs.yml` | `nfs_export_scope: cluster_nodes` (varsayilan) veya `cidr` (tum subnet) |
-
-> **Rancher surumu secerken:** Her minor'un son yamalari yalnizca ucretli Rancher Prime'da yayimlanir (ornek: 2.12.4+ Docker Hub'da yoktur). Surumun [Docker Hub](https://hub.docker.com/r/rancher/rancher/tags)'da oldugunu dogrulayin.
-
-Guncel surumler: [Rancher releases](https://github.com/rancher/rancher/releases), [RKE2 releases](https://github.com/rancher/rke2/releases).
-
----
-
-## Kurulum Sonrasi Dogrulama
-
-Ilgili cluster'in ilk master'inda:
+**Durumu gormek** (ilk master'da):
 
 ```bash
 kubectl get nodes -o wide
-kubectl get pods -A
 kubectl get sc                      # nfs-client (default)
-kubectl get pods -n kube-system -l app=nfs-subdir-external-provisioner
 ```
 
-Phase 8 zaten bir test PVC olusturup `Bound` olmasini dogrular ve siler. Rancher UI: `https://<RANCHER_IP>` (admin / `vault_rancher_admin_password`).
+Rancher arayuzu: `https://<RANCHER_IP>`, kullanici `admin`. Sertifika kendinden imzali oldugu icin tarayici uyari verir.
+
+**Kalici diskler:** PVC olusturulunca NFS'te `<namespace>-<pvc>-<pv>` dizini acilir. PVC silinince dizin `archived-` on ekiyle saklanir. NFS boyut siniri uygulamaz.
+
+**Sifirlama** (geri alinamaz):
+
+```bash
+ansible-playbook reset.yml -e confirm_reset=yes -e reset_clusters=staging   # tek cluster
+ansible-playbook reset.yml -e confirm_reset=yes                             # tum node'lar + Rancher container'i
+```
+
+Rancher ve NFS verisi yalnizca `-e reset_rancher_data=true -e reset_nfs_data=true` eklenirse silinir. Kapsam `reset_clusters` ile secilir, `--limit` kabul edilmez.
 
 ---
 
-## Lokal Test Ortami (Vagrant + Hyper-V)
+## Lokal test (Hyper-V)
 
-Gercek sunucu yokken tum pipeline'i Windows uzerinde test etmek icin (ADR-0006).
+Gercek sunucu olmadan Windows 10/11 Pro uzerinde 4 VM ile denemek icin. En az 12 GB bos RAM gerekir.
 
-**Gereksinimler:** Windows 10/11 Pro (Hyper-V), 32 GB RAM (en az 12 GB bos), [Vagrant 2.4+](https://developer.hashicorp.com/vagrant/install).
-
-**Tek seferlik hazirlik** (Administrator PowerShell; Vagrant'i kurar, kullaniciyi Hyper-V Administrators / Hyper-V Yoneticileri grubuna ekler, sonra oturumu kapatip acin):
+Bir kez, Administrator PowerShell'de (Vagrant'i kurar, Hyper-V yetkisi verir; sonra oturumu kapatip acin):
 
 ```powershell
 .\scripts\prepare-host.ps1
 ```
 
-Bundan sonra `local-test.ps1` admin olmayan normal bir oturumdan calisir. Bellek azsa `$env:INFRA_VM_PROFILE='small'` ile VM'ler dinamik bellekle ~8 GB baslar (ust sinir ~12 GB).
-
-| VM | CPU | RAM | Rol |
-|----|-----|-----|-----|
-| rancher | 2 | 4 GB | Ansible + Rancher container |
-| nfs | 1 | 2 GB | NFS server |
-| master1 | 4 | 6 GB | RKE2 etcd + control plane |
-| worker1 | 2 | 4 GB | RKE2 worker |
-
-**Tek komut** (proje dizininde):
+Kurulum ve silme:
 
 ```powershell
-.\scripts\local-test.ps1
+$env:INFRA_VM_PROFILE='small'; .\scripts\local-test.ps1
 ```
-
-Yaptiklari: `vagrant up` → VM IP'lerini okur (Hyper-V DHCP) → projeyi zip'leyip rancher VM'e yukler (commit edilmemis degisiklikler dahil) → `setup-local-test.sh` (SSH key, inventory, test vault, ping) → `ansible-playbook site.yml`. Ilk calistirma ~30-40 dk.
 
 ```powershell
-.\scripts\local-test.ps1 -SkipUp -Tags phase8   # sadece bir phase'i tekrar kos
-.\scripts\local-test.ps1 -Destroy                           # VM'leri sil
-vagrant ssh rancher                                         # VM'e baglan; proje ~/infrastructure
+.\scripts\local-test.ps1 -Destroy
 ```
 
-Test sifreleri her VM icin rastgele uretilir ve yalnizca VM icindeki `group_vars/all/vault.yml` dosyasinda durur. Gormek icin: `vagrant ssh rancher -c 'grep admin_password ~/infrastructure/group_vars/all/vault.yml'`
+| VM | CPU | RAM (varsayilan) | RAM (`small`, ust sinir) |
+|----|-----|------------------|--------------------------|
+| rancher | 2 | 4 GB | 3,25 GB |
+| nfs | 1 | 2 GB | 0,75 GB |
+| master1 | 4 | 6 GB | 3 GB |
+| worker1 | 2 | 4 GB | 1,75 GB |
 
-**Sinirlamalar:** Hyper-V Default Switch subnet'i host yeniden basladiginda degisebilir; bu durumda `local-test.ps1`'i tekrar calistirin (inventory yeniden uretilir). Tek master + tek worker; Rancher UI self-signed sertifika uyarisi verir.
+VM'lerin CPU ve RAM degerleri `Vagrantfile` icindeki `NODES` listesinden degisir. Node eklemeyi denemek icin hazir bekleyen `worker2`, `master2` ve `master3` adiyla acilir: `vagrant up worker2 --provider hyperv`.
+
+- **Yeniden baslatmayin:** Hyper-V IP'leri degistirir ve test cluster'i calismaz. Boyle olursa silip yeniden kurun.
+- **Admin sifresi** her kurulumda rastgele uretilir: `vagrant ssh rancher -c "grep admin_password ~/infrastructure/group_vars/all/vault.yml"`
 
 ---
 
-## Lint / CI
+## Sorun giderme
 
-```bash
-./scripts/lint.sh          # Docker ile: inventory grafigi, syntax-check, degisken turetme testi, ansible-lint, shellcheck
-./scripts/lint.sh --local  # lokal ansible-lint + shellcheck varsa
+| Belirti | Yapilacak |
+|---------|-----------|
+| `ERISIM SORUNU BULUNDU` | Listedeki cozumleri uygulayip ayni komutu tekrar calistirin |
+| `NODE CLUSTER'A KATILAMADI` | Mesajdaki servis durumuna ve hataya bakin; ayrinti icin verilen `journalctl` komutu |
+| Phase 0 "sifreleri tanimli degil" | `ansible-vault create group_vars/all/vault.yml` |
+| Phase 4 "giris yapilamadi" | Vault'taki sifre, Rancher'in ilk kuruldugu sifreyle ayni olmali; `docker logs rancher` |
+| "token'i yok veya suresi dolmus" | `ansible-playbook site.yml --tags phase5a --ask-vault-pass` |
+| Node'da sertifika hatasi | `ansible-playbook site.yml --tags phase4 --ask-vault-pass` |
+| PVC `Pending` | `kubectl describe pvc <ad>`; NFS sunucusunda `sudo exportfs -v` |
+| Master `Ready` ama yonetim pod'lari `UnexpectedAdmissionError` | RAM yetersiz; artirip `sudo systemctl restart rke2-server` |
+| `kubectl` bulunamadi | Oturumu kapatip acin (`/etc/profile.d/rke2.sh`) |
+
+---
+
+## Proje yapisi
+
+```text
+site.yml                 Sifirdan kurulum (Phase 0-8)
+cluster-add.yml          Cluster ekler veya var olana node ekler
+reset.yml                Ortami sifirlar
+inventory.ini            Sunucu listesi (ornek; generate-inventory.sh uretir)
+group_vars/all/          Ortak ayarlar ve sifreler (vault.yml git'e girmez)
+group_vars/cluster_*.yml Cluster'a ozel ayarlar
+roles/                   Her phase icin bir rol
+library/net_check.py     Port erisimini deneyen Ansible modulu
+scripts/                 Inventory, SSH key, node/cluster ekleme, lokal test, lint
+docs/adr/                Mimari kararlar ve gerekceleri
+docs/diagrams/           Bu sayfadaki grafik
 ```
 
-GitHub Actions (`.github/workflows/lint.yml`) her push/PR'da ayni kontrolleri calistirir.
+**Neden boyle?** Kararlar ve gerekceleri [docs/adr/](docs/adr/README.md) altindadir: Ansible'in Rancher sunucusundan calismasi, Canal secimi, NFS yalitimi, token yonetimi, inventory'den turetilen cluster'lar.
 
----
-
-## Sorun Giderme
-
-| Problem | Cozum |
-|---------|-------|
-| Phase 0 "rancher_public_ip tanimli olmali" | inventory'de `rancher1 ... rancher_public_ip=<IP>` satirini kontrol edin |
-| Phase 0 "sifreleri tanimli degil" | `ansible-vault create group_vars/all/vault.yml` (varsayilan sifre yoktur) |
-| `ansible ping` uzak sunucuda basarisiz | `./scripts/distribute-ssh-keys.sh`; `ssh -i ~/.ssh/cluster_key ubuntu@<IP>` ile test |
-| SSH `Host key verification failed` | Sunucu kayitli degil: `./scripts/distribute-ssh-keys.sh`. Yeniden kurulduysa once `ssh-keygen -R <IP>` |
-| Phase 4 "giris yapilamadi" | Vault sifreleri container'in ilk acilisindaki bootstrap sifresiyle uyusmali; `docker logs rancher` |
-| Phase 5b "token dosyasi bulunamadi" | `ansible-playbook site.yml --tags phase4` |
-| Node kaydi basarisiz / cluster Active olmuyor | Rancher UI > Cluster > Conditions; node'da `journalctl -u rancher-system-agent -f`; portlar 6443, 9345, 8472/udp |
-| PVC Pending | `kubectl describe pvc`; NFS'te `exportfs -v`; node'da `showmount -e <NFS_IP>` |
-| Phase 7 `showmount` zaman asimi | NFS'te 111, 2049 ve mountd 20048 (tcp+udp) acik olmali; `ss -lntup \| grep -E '111\|2049\|20048'` |
-| Node kaydinda sertifika hatasi | Rancher CA'si Phase 4'te `/opt/rancher/infra-ca.pem`'e yazilir; `--tags phase4` ile yenileyin |
-| Phase 5b "token'i yok veya suresi dolmus" | `ansible-playbook site.yml --tags phase5a --ask-vault-pass` token'i yeniler |
-| Helm/kubectl bulunamadi | Yeni shell acin (`/etc/profile.d/rke2.sh`) veya `export KUBECONFIG=~/.kube/config` |
-| Hyper-V `vagrant up` switch soruyor | `INFRA_HYPERV_SWITCH="<switch adi>"` env ile Vagrantfile'a verin |
-
-Verbose: `ansible-playbook site.yml --ask-vault-pass -vvv`
-
----
-
-## Teknik Kararlar
-
-Ozet; tam gerekceler [docs/adr/](docs/adr/README.md) altinda.
-
-- **Ansible Rancher sunucusundan calisir** (ADR-0001): ayni ag, ek VPN/tunel gerekmez.
-- **Canal** (ADR-0002): Flannel NetworkPolicy'yi sessizce yok sayar.
-- **Node bazli NFS export** (ADR-0003): cluster'lar birbirinin verisine erisemez. Mevcut cluster'a node eklenince `--tags phase6` calistirilir.
-- **Bootstrap env + yenilenen token dosyasi** (ADR-0004): deterministik, tekrar calistirilabilir, sonradan cluster eklenebilir.
-- **Inventory tabanli dinamik cluster'lar** (ADR-0005): `site.yml` cluster adi icermez.
-- **Hyper-V lokal test** (ADR-0006): Windows'ta WSL2/Docker Desktop ile uyumlu.
-- **`group_vars/all/`** (ADR-0007): her rol her host'ta ayni degiskenleri gorur.
-
-### NFS Provisioner Davranisi
-
-- PVC olusturuldugunda NFS'te `<namespace>-<pvcName>-<pvName>` dizini olusur.
-- PVC silindiginde dizin `archived-` oneki ile saklanir (`archiveOnDelete: true`).
-- NFS kapasite kontrolu yapmaz; PVC boyutu enforced degildir.
+**Kod kontrolu:** `./scripts/lint.sh` (ansible-lint, syntax-check, shellcheck; Docker ile). Ayni kontroller her push'ta GitHub Actions'ta calisir.
 
 ---
 
