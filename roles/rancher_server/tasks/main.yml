@@ -167,6 +167,7 @@
       name: "server-url"
       value: "{{ rancher_server_url }}"
     status_code: 200
+  no_log: true
 
 # -- API Token (dosyada yoksa veya suresi dolduysa yenilenir) --
 - name: "Phase 4 | API token'ini hazirla"

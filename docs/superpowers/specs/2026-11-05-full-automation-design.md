@@ -153,7 +153,7 @@ is_first_master: "{{ inventory_hostname == groups[cluster_masters_group][0] }}"
 |-------|-------|
 | `bootstrap-control-node.sh` | Rancher host'una Ansible (PPA) + sshpass + SSH key |
 | `generate-inventory.sh` | Interaktif veya env ile inventory + cluster group_vars |
-| `distribute-ssh-keys.sh` | Inventory'deki tum uzak hostlara ssh-copy-id |
+| `distribute-ssh-keys.sh` | Inventory'deki tum uzak hostlara parmak izi onayi + ssh-copy-id |
 | `add-cluster.sh` | Inventory'ye cluster ekler, `group_vars/cluster_<name>.yml` yazar |
 | `setup-local-test.sh` | Vagrant icin: key dagit, inventory uret, vault yaz, ping |
 | `local-test.ps1` | Host tarafindan uctan uca lokal test |

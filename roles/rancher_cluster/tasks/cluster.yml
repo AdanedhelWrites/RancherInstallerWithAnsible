@@ -41,6 +41,7 @@
     status_code: [200, 404]
     return_content: true
   register: existing_cluster
+  no_log: true
 
 # -- API body (tek Jinja ifadesi: int/bool tipleri korunur, "5" degil 5 gonderilir) --
 - name: "Phase 5a | Cluster API body'sini hazirla: {{ _cluster }}"
@@ -106,6 +107,18 @@
   register: cluster_create_response
   when: existing_cluster.status == 404
   changed_when: true
+  failed_when: false
+  no_log: true
+
+# no_log Rancher'in hata mesajini da gizler; token icermeyen kismi burada gosterilir
+- name: "Phase 5a | Cluster olusturulamadi: {{ _cluster }}"
+  ansible.builtin.fail:
+    msg: >-
+      Rancher cluster'i kabul etmedi (HTTP {{ cluster_create_response.status | default('-') }}):
+      {{ (cluster_create_response.json | default({})).message | default('Rancher loglarina bakin: docker logs ' ~ rancher_container_name) }}
+  when:
+    - existing_cluster.status == 404
+    - (cluster_create_response.status | default(0)) != 201
 
 - name: "Phase 5a | Cluster durumu: {{ _cluster }}"
   ansible.builtin.debug:
@@ -127,6 +140,7 @@
   until: cluster_status.json.status.clusterName | default('') != ''
   retries: 30
   delay: 10
+  no_log: true
 
 # -- Registration Token (Rancher otomatik olusturur; yoksa biz olustururuz) --
 - name: "Phase 5a | Registration token'i sorgula: {{ _cluster }}"
@@ -139,6 +153,7 @@
     status_code: 200
     return_content: true
   register: reg_token_list
+  no_log: true
 
 - name: "Phase 5a | Registration token olustur: {{ _cluster }}"
   ansible.builtin.uri:
@@ -154,6 +169,7 @@
     status_code: [201, 422]
   when: reg_token_list.json.data | length == 0
   changed_when: true
+  no_log: true
 
 - name: "Phase 5a | Registration token'in hazir olmasini bekle: {{ _cluster }}"
   ansible.builtin.uri:
@@ -168,6 +184,7 @@
   until: (reg_token_ready.json.data | default([]) | map(attribute='token') | select('defined') | reject('equalto', '') | list | length) > 0
   retries: 12
   delay: 5
+  no_log: true
 
 - name: "Phase 5a | Registration bilgileri hazir: {{ _cluster }}"
   ansible.builtin.debug:

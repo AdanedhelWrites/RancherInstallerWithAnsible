@@ -38,6 +38,7 @@
         return_content: true
       delegate_to: "{{ groups['rancher'][0] }}"
       register: reg_cluster
+      no_log: true
 
     - name: "Phase 5b | Cluster Rancher'da yoksa dur"
       ansible.builtin.fail:

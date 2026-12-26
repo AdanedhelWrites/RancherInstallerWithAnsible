@@ -10,15 +10,16 @@
 # NFS ana export dizini (root)
 nfs_path: "/mnt/nfsdata"
 
-# NFS erisim izni - CIDR notation (tum cluster subnet'i)
-nfs_allowed_cidr: "10.0.0.0/24"
-
 # Export kapsami:
-#   cidr          - her cluster dizini nfs_allowed_cidr'a acilir (varsayilan; node eklemek
-#                   NFS'e dokunmayi gerektirmez, ADR-0003)
-#   cluster_nodes - her cluster dizini SADECE o cluster'in node IP'lerine acilir
-#                   (cluster'lar arasi izolasyon; node eklendiginde Phase 6 tekrar calistirilmali)
-nfs_export_scope: "cidr"
+#   cluster_nodes - her cluster dizini SADECE o cluster'in node IP'lerine acilir (varsayilan).
+#                   Mevcut cluster'a node eklenince Phase 6 tekrar calistirilmali:
+#                   ansible-playbook site.yml --tags phase6
+#   cidr          - her cluster dizini nfs_allowed_cidr'a acilir. no_root_squash nedeniyle o
+#                   agdaki HERHANGI bir makine tum cluster verisine root olarak erisebilir.
+nfs_export_scope: "cluster_nodes"
+
+# nfs_export_scope: cidr iken ve nfs_extra_paths dizinleri icin kullanilir
+nfs_allowed_cidr: "10.0.0.0/24"
 
 # NFS export secenekleri
 nfs_export_options: "rw,sync,no_root_squash,no_subtree_check"

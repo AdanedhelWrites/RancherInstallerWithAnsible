@@ -96,6 +96,7 @@
             status_code: [200, 204, 404]
           loop: "{{ reset_cluster_list }}"
           changed_when: true
+          no_log: true
 
         - name: "RESET | Cluster'larin silinmesini bekle"
           ansible.builtin.uri:
@@ -110,6 +111,7 @@
           until: reset_cluster_gone.status == 404
           retries: 30
           delay: 10
+          no_log: true
       rescue:
         - name: "RESET | Cluster kaydi silinemedi"
           ansible.builtin.fail:

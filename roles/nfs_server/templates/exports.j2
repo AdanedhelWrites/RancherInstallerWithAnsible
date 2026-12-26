@@ -10,7 +10,7 @@
 #   no_subtree_check    - Subtree kontrolunu kapat (performans + guvenilirlik)
 #
 # Her cluster icin ayri sub-dizin export edilir (ADR-0005).
-# nfs_export_scope=cidr: subnet'e (ADR-0003); cluster_nodes: sadece o cluster'in node'larina.
+# nfs_export_scope=cluster_nodes: sadece o cluster'in node'larina; cidr: subnet'e (ADR-0003).
 # ============================================================================
 
 {% for p in nfs_all_paths %}

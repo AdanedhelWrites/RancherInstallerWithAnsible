@@ -98,7 +98,7 @@
     msg: |
       NFS Server hazir:
         Ana dizin: {{ nfs_path }}
-        Izin verilen CIDR: {{ nfs_allowed_cidr }}
+        Erisim: {{ 'yalnizca ilgili cluster nodelari' if nfs_export_scope == 'cluster_nodes' else nfs_allowed_cidr }}
         Export'lar:
       {% for p in nfs_all_paths %}
           - {{ nfs_path }}/{{ p.subpath }} ({{ p.name }})

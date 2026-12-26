@@ -5,11 +5,18 @@
 # inventory.ini'deki tum uzak hostlara (127.0.0.1 haric) ssh-copy-id yapar ve
 # BatchMode ile baglantiyi dogrular.
 #
+# Sifre gonderilmeden ONCE yeni sunucularin parmak izleri gosterilir ve onay
+# istenir; onaylananlar ~/.ssh/known_hosts'a yazilir. Ansible de sonraki tum
+# baglantilarda bu kayitlari dogrular.
+#
 # Kullanim:
 #   ./scripts/distribute-ssh-keys.sh                    # tum hostlar, sifre her host icin sorulur
 #   ./scripts/distribute-ssh-keys.sh --password         # sifre bir kez sorulur (sshpass gerekir)
 #   ./scripts/distribute-ssh-keys.sh --cluster staging  # sadece o cluster'in hostlari
-#   SSH_PASS=... ./scripts/distribute-ssh-keys.sh --password   # non-interaktif
+#   SSH_PASS=... ./scripts/distribute-ssh-keys.sh --password --trust-host-keys   # non-interaktif
+#
+#   --trust-host-keys: parmak izlerini SORMADAN kabul eder. Yalnizca aga
+#   guveniyorsaniz kullanin; araya giren biri sifreyi alabilir.
 # =============================================================================
 
 set -euo pipefail
@@ -21,13 +28,15 @@ source "${SCRIPT_DIR}/lib/common.sh"
 
 INVENTORY_FILE="${PROJECT_DIR}/inventory.ini"
 USE_PASSWORD=false
+TRUST_HOST_KEYS=false
 CLUSTER_FILTER=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --password) USE_PASSWORD=true; shift ;;
+        --trust-host-keys) TRUST_HOST_KEYS=true; shift ;;
         --cluster)  CLUSTER_FILTER="$2"; shift 2 ;;
-        -h|--help)  sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help)  awk 'NR>1 && !/^#/{exit} NR>1{print}' "$0"; exit 0 ;;
         *) die "Bilinmeyen parametre: $1" ;;
     esac
 done
@@ -61,6 +70,45 @@ echo -e "  Key:       ${SSH_KEY}"
 echo -e "  Hostlar:   $(echo "$HOSTS" | tr '\n' ' ')"
 echo ""
 
+# -- Sunucu kimligi (host key) dogrulamasi --
+KNOWN_HOSTS="$HOME/.ssh/known_hosts"
+mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+touch "$KNOWN_HOSTS"; chmod 600 "$KNOWN_HOSTS"
+
+NEW_KEYS=$(mktemp)
+trap 'rm -f "$NEW_KEYS"' EXIT
+UNREACHABLE=()
+for ip in $HOSTS; do
+    ssh-keygen -F "$ip" -f "$KNOWN_HOSTS" >/dev/null 2>&1 && continue
+    key=""
+    for type in ed25519 ecdsa rsa; do
+        key=$(ssh-keyscan -T 5 -t "$type" "$ip" 2>/dev/null | grep -v '^#' | head -1 || true)
+        [[ -n "$key" ]] && break
+    done
+    if [[ -n "$key" ]]; then echo "$key" >> "$NEW_KEYS"; else UNREACHABLE+=("$ip"); fi
+done
+[[ ${#UNREACHABLE[@]} -eq 0 ]] || die "Su sunucularin SSH portuna ulasilamadi: ${UNREACHABLE[*]}"
+
+if [[ -s "$NEW_KEYS" ]]; then
+    warn "Ilk kez baglanilacak sunucularin parmak izleri:"
+    ssh-keygen -lf "$NEW_KEYS" | sed 's/^/    /'
+    echo ""
+    echo "  Karsilastirmak icin sunucunun kendi konsolunda calistirin:"
+    echo "    for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"\$f\"; done"
+    echo ""
+    if $TRUST_HOST_KEYS; then
+        warn "  --trust-host-keys verildi: parmak izleri dogrulanmadan kabul ediliyor."
+    else
+        read -r -p "Parmak izleri sunuculardakiyle ayni mi? [evet/hayir]: " answer || answer=""
+        [[ "$answer" == "evet" ]] || die "Onaylanmadi; hicbir sunucuya sifre veya key gonderilmedi."
+    fi
+    cat "$NEW_KEYS" >> "$KNOWN_HOSTS"
+    ok "  Parmak izleri kaydedildi: ${KNOWN_HOSTS}"
+    echo ""
+fi
+
+SSH_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${KNOWN_HOSTS}")
+
 SSHPASS_CMD=()
 if $USE_PASSWORD; then
     command -v sshpass >/dev/null 2>&1 || die "sshpass kurulu degil: sudo apt install sshpass"
@@ -71,21 +119,26 @@ if $USE_PASSWORD; then
     SSHPASS_CMD=(sshpass -e)
 fi
 
+can_login() {
+    ssh -i "$SSH_KEY" "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR "${SSH_USER}@$1" true
+}
+
 FAILED=()
 for ip in $HOSTS; do
     echo -n "  -> ${SSH_USER}@${ip} ... "
-    if ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
-          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${SSH_USER}@${ip}" true 2>/dev/null; then
+    if can_login "$ip" 2>/dev/null; then
         ok "zaten erisilebilir"
         continue
     fi
-    if "${SSHPASS_CMD[@]}" ssh-copy-id -i "${SSH_KEY}.pub" -o StrictHostKeyChecking=no \
-          -o UserKnownHostsFile=/dev/null "${SSH_USER}@${ip}" >/dev/null 2>&1 \
-       && ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
-          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${SSH_USER}@${ip}" true 2>/dev/null; then
+    if err=$("${SSHPASS_CMD[@]}" ssh-copy-id -i "${SSH_KEY}.pub" "${SSH_OPTS[@]}" "${SSH_USER}@${ip}" 2>&1 >/dev/null) \
+       && can_login "$ip" 2>/dev/null; then
         ok "OK"
     else
         echo -e "${RED}BASARISIZ${NC}"
+        if [[ "$err" == *"HOST IDENTIFICATION HAS CHANGED"* ]]; then
+            echo "     Sunucunun kimligi kayittakinden FARKLI. Sunucu yeniden kurulmadiysa araya girilmis olabilir."
+            echo "     Yeniden kurulduysa eski kaydi silip tekrar calistirin: ssh-keygen -R ${ip}"
+        fi
         FAILED+=("$ip")
     fi
 done

@@ -21,7 +21,7 @@ Bos Ubuntu 22.04 / 24.04 sunuculari uzerinde:
 | **Rancher v2.16.0** | Dedicated sunucuda Docker container; API uzerinden otomatik bootstrap, API token (suresi dolunca yenilenir) |
 | **RKE2 Kubernetes** | Her cluster Rancher API ile Custom Cluster olarak olusturulur, node'lar otomatik kaydedilir |
 | **Canal CNI** | NetworkPolicy destegi (ADR-0002); cluster bazinda `calico`/`cilium` secilebilir |
-| **NFS Server** | Dedicated sunucuda, cluster basina sub-dizin, CIDR tabanli export (ADR-0003) |
+| **NFS Server** | Dedicated sunucuda, cluster basina sub-dizin, yalnizca o cluster'in node'larina acik (ADR-0003) |
 | **NFS Provisioner** | Her cluster'da `nfs-subdir-external-provisioner` (Helm), `nfs-client` StorageClass (default) |
 | **kubectl + Helm** | Her cluster'in ilk master'inda, surumler pinli |
 | **UFW** | Rol bazli firewall kurallari (etcd, RKE2, ingress, NFS, Rancher) |
@@ -147,6 +147,8 @@ IB_CLUSTERS="production=10.0.0.11,10.0.0.12,10.0.0.13/10.0.0.21,10.0.0.22;stagin
 ansible all -m ping
 ```
 
+Script, sifreyi gondermeden once sunucularin SSH parmak izlerini gosterip onay ister. Onaylananlar `~/.ssh/known_hosts`'a yazilir ve Ansible sonraki baglantilarda bunlari dogrular.
+
 ### 4. Sifreleri ayarla (Ansible Vault)
 
 ```bash
@@ -245,7 +247,7 @@ ansible-playbook reset.yml -e confirm_reset=yes -e reset_rancher_data=true -e re
 | NFS dizin / CIDR | `group_vars/all/nfs.yml` | `nfs_path`, `nfs_allowed_cidr` |
 | Firewall kapat | inventory veya `-e` | `firewall_enabled: false` |
 | NFS mountd portu | `group_vars/all/nfs.yml` | `nfs_mountd_port: 20048` |
-| NFS export kapsami | `group_vars/all/nfs.yml` | `nfs_export_scope: cidr` veya `cluster_nodes` (cluster izolasyonu) |
+| NFS export kapsami | `group_vars/all/nfs.yml` | `nfs_export_scope: cluster_nodes` (varsayilan) veya `cidr` (tum subnet) |
 
 > **Rancher surumu secerken:** Her minor'un son yamalari yalnizca ucretli Rancher Prime'da yayimlanir (ornek: 2.12.4+ Docker Hub'da yoktur). Surumun [Docker Hub](https://hub.docker.com/r/rancher/rancher/tags)'da oldugunu dogrulayin.
 
@@ -327,6 +329,7 @@ GitHub Actions (`.github/workflows/lint.yml`) her push/PR'da ayni kontrolleri ca
 | Phase 0 "rancher_public_ip tanimli olmali" | inventory'de `rancher1 ... rancher_public_ip=<IP>` satirini kontrol edin |
 | Phase 0 "sifreleri tanimli degil" | `ansible-vault create group_vars/all/vault.yml` (varsayilan sifre yoktur) |
 | `ansible ping` uzak sunucuda basarisiz | `./scripts/distribute-ssh-keys.sh`; `ssh -i ~/.ssh/cluster_key ubuntu@<IP>` ile test |
+| SSH `Host key verification failed` | Sunucu kayitli degil: `./scripts/distribute-ssh-keys.sh`. Yeniden kurulduysa once `ssh-keygen -R <IP>` |
 | Phase 4 "giris yapilamadi" | Vault sifreleri container'in ilk acilisindaki bootstrap sifresiyle uyusmali; `docker logs rancher` |
 | Phase 5b "token dosyasi bulunamadi" | `ansible-playbook site.yml --tags phase4` |
 | Node kaydi basarisiz / cluster Active olmuyor | Rancher UI > Cluster > Conditions; node'da `journalctl -u rancher-system-agent -f`; portlar 6443, 9345, 8472/udp |
@@ -347,7 +350,7 @@ Ozet; tam gerekceler [docs/adr/](docs/adr/README.md) altinda.
 
 - **Ansible Rancher sunucusundan calisir** (ADR-0001): ayni ag, ek VPN/tunel gerekmez.
 - **Canal** (ADR-0002): Flannel NetworkPolicy'yi sessizce yok sayar.
-- **CIDR export** (ADR-0003): node eklemek NFS'e dokunmayi gerektirmez.
+- **Node bazli NFS export** (ADR-0003): cluster'lar birbirinin verisine erisemez. Mevcut cluster'a node eklenince `--tags phase6` calistirilir.
 - **Bootstrap env + yenilenen token dosyasi** (ADR-0004): deterministik, tekrar calistirilabilir, sonradan cluster eklenebilir.
 - **Inventory tabanli dinamik cluster'lar** (ADR-0005): `site.yml` cluster adi icermez.
 - **Hyper-V lokal test** (ADR-0006): Windows'ta WSL2/Docker Desktop ile uyumlu.
