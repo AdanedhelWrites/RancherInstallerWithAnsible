@@ -189,5 +189,17 @@ Hyper-V uzerinde ilk uctan uca kurulum (2026-12-26, Ubuntu 22.04, 4 VM) iki hata
 | Vagrant box'u DNSSEC=yes ile geliyor; VM'de isim cozumleme calismiyordu | Provisioning'de DNSSEC=no |
 
 O kurulumda Phase 0-8 hatasiz tamamlandi (server-url elle ayarlanarak): iki node `Ready`
-(v1.36.6+rke2r2), test PVC `Bound`. Duzeltilmis kodla mudahalesiz kurulum ve ikinci
-calistirma henuz dogrulanmadi.
+(v1.36.6+rke2r2), test PVC `Bound`.
+
+Duzeltilmis kodla sifirdan, elle mudahalesiz kurulum (2026-12-27, ayni ortam):
+
+| Kontrol | Sonuc |
+|---------|-------|
+| `site.yml` Phase 0-8 | `failed=0`, 8 dakika (VM olusturma haric) |
+| Cluster | 2 node `Ready`, Rancher'da `Ready`/`Connected` |
+| Ikinci `site.yml` | `failed=0`, 52 saniye; yalnizca master'da `changed=4` |
+
+Ikinci calistirmadaki 4 degisiklik: test PVC'nin olusturulup silinmesi (2) ve kubeconfig'in
+kopyalanip server adresinin yeniden yazilmasi (2). Dosyanin son hali degismez.
+
+VM'ler uzerinde henuz dogrulanmayanlar: `reset.yml`, `cluster-add.yml`, birden fazla master, Ubuntu 24.04.
