@@ -39,6 +39,9 @@ is_first_master: "{{ inventory_hostname == groups[cluster_masters_group][0] }}"
 # Node'un rolu (node-registration icin)
 is_master_node: "{{ inventory_hostname in groups[cluster_masters_group] }}"
 
+# Node'un Kubernetes'teki adi
+k8s_node_name: "{{ node_name | default(inventory_hostname) }}"
+
 # Preflight: minimum kaynak uyarilari (MB)
 preflight_min_memory_mb:
   masters: 4096

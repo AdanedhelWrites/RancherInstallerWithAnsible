@@ -1,0 +1,40 @@
+---
+# RKE2 henuz kurulmamisken portlar dinlenmez; "baglanti reddedildi" yolun acik oldugunu gosterir.
+# Yalnizca Rancher'in cevap vermesi sarttir.
+
+- name: "Erisim | Rancher, NFS ve diger node'lara erisim"
+  net_check:
+    source_name: "{{ inventory_hostname }}"
+    source_ip: "{{ ansible_host }}"
+    timeout: "{{ access_timeout }}"
+    rules:
+      - hosts: "{{ {groups['rancher'][0]: rancher_ip} }}"
+        ports: ["{{ rancher_https_port }}"]
+        why: "Node, Rancher'a bu porttan kaydolur ve surekli bagli kalir"
+        listening: true
+        fix: |-
+          {{ inventory_hostname }} ({{ ansible_host }}) kaynagindan Rancher sunucusuna ({{ rancher_ip }}) TCP {{ rancher_https_port }} erisimini acin.
+                     Izin, aradaki ag guvenlik duvari / security group uzerinde verilir (Docker portlari ufw'den etkilenmez).
+                     Rancher sunucusunda engel var mi: sudo iptables -S DOCKER-USER
+        service_hint: "Rancher calismiyor olabilir. {{ groups['rancher'][0] }} uzerinde: sudo docker ps -a --filter name={{ rancher_container_name }}"
+      - hosts: "{{ dict(access_masters | zip(access_masters | map('extract', hostvars, 'ansible_host'))) }}"
+        ports: [9345, 6443]
+        why: "Cluster'a katilma (9345) ve Kubernetes API (6443)"
+      - hosts: "{{ dict(access_etcd | zip(access_etcd | map('extract', hostvars, 'ansible_host'))) }}"
+        ports: [2379, 2380]
+        why: "Master'lar arasi etcd esitlemesi"
+      - hosts: "{{ dict(access_nodes | zip(access_nodes | map('extract', hostvars, 'ansible_host'))) }}"
+        ports: [10250]
+        why: "kubelet (pod loglari, exec, metrikler)"
+      - hosts: "{{ {groups['nfs'][0]: nfs_server_ip} }}"
+        ports: [2049, 111, "{{ nfs_mountd_port }}"]
+        why: "Kalici disklerin NFS sunucusuna baglanmasi"
+  vars:
+    access_masters: "{{ groups[cluster_masters_group] | difference([inventory_hostname]) }}"
+    access_etcd: "{{ access_masters if is_master_node | bool else [] }}"
+    access_nodes: "{{ groups[cluster_group] | difference([inventory_hostname]) }}"
+  register: access_network
+
+- name: "Erisim | Ag sonucunu kaydet"
+  ansible.builtin.set_fact:
+    access_problems: "{{ access_network.problems }}"

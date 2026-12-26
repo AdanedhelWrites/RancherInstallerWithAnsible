@@ -2,13 +2,17 @@
 # =============================================================================
 #  InfrastructureBuilder - Yeni Cluster Ekleme Playbook
 # =============================================================================
-#  Mevcut Rancher + NFS altyapisina yeni bir cluster ekler. site.yml ile ayni
-#  rolleri kullanir; yalnizca hedef cluster'in node'larina dokunur.
+#  Mevcut Rancher + NFS altyapisina yeni bir cluster ekler VEYA var olan cluster'a
+#  worker/master ekler. site.yml ile ayni rolleri kullanir; yalnizca hedef cluster'in
+#  node'larina dokunur. Zaten kayitli node'lar yeniden kaydedilmez.
 #
 #  Kullanim:
 #    ./scripts/add-cluster.sh                      # inventory + group_vars/cluster_<ad>.yml
 #    ./scripts/distribute-ssh-keys.sh              # yeni sunuculara SSH key
 #    ansible-playbook cluster-add.yml -e target_cluster=<ad> --ask-vault-pass
+#
+#  Var olan cluster'a node eklemek icin ilk satir yerine:
+#    ./scripts/add-node.sh <ad> <worker|master> <IP>[,<IP>...]
 #
 #  Onkosul: Rancher server (Phase 4) ve NFS server (Phase 6) daha once site.yml
 #  ile kurulmus olmali. Phase 6 burada tekrar calisir ve yeni sub-dizini ekler.
@@ -43,12 +47,25 @@
           scripts/add-cluster.sh ile ekleyin.
         success_msg: "Hedef cluster: {{ target_cluster }}"
 
+- name: "PHASE 0 | SSH ve Sudo Erisimi - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}:rancher:nfs"
+  gather_facts: false
+  become: false
+  tags: [phase0, preflight, access]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: ssh
+
 - name: "PHASE 0 | Preflight - {{ target_cluster }}"
   hosts: "cluster_{{ target_cluster }}:rancher:nfs"
   become: true
-  tags: [phase0, preflight]
+  tags: [phase0, preflight, access]
   roles:
     - preflight
+    - role: access_check
+      vars:
+        access_stage: internet
 
 - name: "PHASE 1 | OS Hazirlik - {{ target_cluster }}"
   hosts: "cluster_{{ target_cluster }}"
@@ -70,6 +87,15 @@
   tags: [phase3, firewall]
   roles:
     - firewall
+
+- name: "PHASE 5 | Erisim Kontrolu - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}"
+  become: false
+  tags: [phase5, phase5b, access]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: network
 
 - name: "PHASE 5a | RKE2 Custom Cluster Olustur: {{ target_cluster }}"
   hosts: rancher
@@ -102,7 +128,16 @@
   roles:
     - kubectl_setup
 
-- name: "PHASE 6 | NFS Server Guncelle (yeni cluster sub-dizini)"
+- name: "PHASE 5d | Pod Agi Kontrolu - {{ target_cluster }}"
+  hosts: "cluster_{{ target_cluster }}"
+  become: true
+  tags: [phase5, phase5d]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: overlay
+
+- name: "PHASE 6 | NFS Server Guncelle (yeni dizin ve node izinleri)"
   hosts: nfs
   become: true
   tags: [phase6, nfs, nfs-server]
@@ -146,7 +181,7 @@
       ansible.builtin.debug:
         msg: |
           ============================================
-           CLUSTER EKLEME TAMAMLANDI: {{ cluster_name }}
+           CLUSTER HAZIR: {{ cluster_name }}
           ============================================
           Rancher Server: {{ rancher_server_url }}
           Kubernetes:     {{ kubernetes_version }}

@@ -1,0 +1,15 @@
+---
+# =============================================================================
+# Erisim kontrolu ayarlari
+# =============================================================================
+# Kurulumun indirme yaptigi adresler. Internet cikisi yerine ic ayna/proxy kullaniliyorsa
+# group_vars/all icinde bos liste verin: access_internet_docker_hosts: []
+access_internet_docker_hosts:   # Rancher + node'lar: Docker paketi ve container imajlari
+  - download.docker.com
+  - registry-1.docker.io
+  - auth.docker.io
+access_internet_first_master:   # Her cluster'in ilk master'i: kubectl ve Helm
+  - dl.k8s.io
+  - get.helm.sh
+
+access_timeout: 5

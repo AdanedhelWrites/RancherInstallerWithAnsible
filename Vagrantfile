@@ -23,16 +23,20 @@ VAGRANT_BOX = "generic/ubuntu2204"
 VAGRANT_BOX_VERSION = "4.3.12"
 HYPERV_SWITCH = ENV.fetch("INFRA_HYPERV_SWITCH", "Default Switch")
 
-# Bellek profili: INFRA_VM_PROFILE=small -> Hyper-V dinamik bellek, baslangic ~8 GB,
-# ust sinir ~12 GB (varsayilan full: sabit ~16 GB)
+# Bellek profili: INFRA_VM_PROFILE=small -> Hyper-V dinamik bellek, baslangic ~7 GB,
+# ust sinir ~9 GB (varsayilan full: sabit ~16 GB)
 SMALL = ENV.fetch("INFRA_VM_PROFILE", "full") == "small"
 
 # VM tanimlari (memory = baslangic, maxmemory = ust sinir)
 NODES = [
-  { name: "rancher", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: 4096, is_rancher: true  },
-  { name: "nfs",     cpus: 1, memory: SMALL ? 768  : 2048, maxmemory: SMALL ? 1024 : 2048, is_rancher: false },
-  { name: "master1", cpus: 4, memory: SMALL ? 3072 : 6144, maxmemory: SMALL ? 4096 : 6144, is_rancher: false },
-  { name: "worker1", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3072 : 4096, is_rancher: false },
+  { name: "rancher", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3328 : 4096, is_rancher: true  },
+  { name: "nfs",     cpus: 1, memory: SMALL ? 640  : 2048, maxmemory: SMALL ? 768 : 2048, is_rancher: false },
+  { name: "master1", cpus: 4, memory: SMALL ? 2560 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false },
+  { name: "worker1", cpus: 2, memory: SMALL ? 1536 : 4096, maxmemory: SMALL ? 1792 : 4096, is_rancher: false },
+  # Node ekleme testi icin; "vagrant up" ile acilmaz, adiyla acilir: vagrant up worker2 --provider hyperv
+  { name: "worker2", cpus: 2, memory: SMALL ? 1536 : 4096, maxmemory: SMALL ? 1792 : 4096, is_rancher: false, extra: true },
+  { name: "master2", cpus: 2, memory: SMALL ? 2048 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
+  { name: "master3", cpus: 2, memory: SMALL ? 2048 : 6144, maxmemory: SMALL ? 3072 : 6144, is_rancher: false, extra: true },
 ]
 
 Vagrant.configure("2") do |config|
@@ -47,7 +51,7 @@ Vagrant.configure("2") do |config|
   config.vm.network "public_network", bridge: HYPERV_SWITCH
 
   NODES.each do |node|
-    config.vm.define node[:name] do |vm_config|
+    config.vm.define node[:name], autostart: !node[:extra] do |vm_config|
       vm_config.vm.hostname = node[:name]
 
       vm_config.vm.provider "hyperv" do |hv|

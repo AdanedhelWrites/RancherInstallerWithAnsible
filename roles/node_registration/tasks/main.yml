@@ -67,7 +67,7 @@
       ansible.builtin.set_fact:
         reg_token: "{{ reg_tokens.json.data | map(attribute='token') | select('defined') | reject('equalto', '') | first }}"
         reg_role_flags: "{{ '--etcd --controlplane' if is_master_node | bool else '--worker' }}"
-        reg_node_name: "{{ node_name | default(inventory_hostname) }}"
+        reg_node_name: "{{ k8s_node_name }}"
         reg_ca_checksum: >-
           {{ ((reg_tokens.json.data | selectattr('token', 'defined') | rejectattr('token', 'equalto', '')
                | map(attribute='nodeCommand') | select('defined') | list + [''])
@@ -108,7 +108,7 @@
             mode: '0700'
             ca_path: /etc/rancher/rancher-ca.pem
 
-        - name: "Phase 5b | Node'u kaydet: {{ node_name | default(inventory_hostname) }} ({{ cluster_name }})"
+        - name: "Phase 5b | Node'u kaydet: {{ k8s_node_name }} ({{ cluster_name }})"
           ansible.builtin.command: >-
             sh {{ reg_tmpdir.path }}/system-agent-install.sh
             --server {{ rancher_server_url }}

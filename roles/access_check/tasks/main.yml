@@ -1,0 +1,32 @@
+---
+# =============================================================================
+# Erisim Kontrolu (izin/port/SSH/sudo)
+# =============================================================================
+# Eksik izin, kurulumun ortasinda anlasilmaz bir hata olarak degil; kaynak, hedef,
+# port ve cozum komutuyla birlikte gosterilir. Tum sunucularin sorunlari tek listede cikar.
+#
+# access_stage:
+#   ssh      - kontrol makinesi -> sunucular: 22/tcp, SSH key, sudo   (Phase 0, facts'ten once)
+#   internet - sunucular -> indirme adresleri: DNS + 443/tcp          (Phase 0)
+#   network  - node'lar -> Rancher, NFS ve birbirleri                 (firewall'dan sonra, kayittan once)
+#   overlay  - node'lar -> diger node'lardaki pod'lar (VXLAN)         (cluster ayaga kalkinca)
+# =============================================================================
+
+- name: "Erisim | Kontrol: {{ access_stage }}"
+  ansible.builtin.include_tasks: "{{ access_stage }}.yml"
+
+- name: "Erisim | Eksik izin veya erisim varsa dur ({{ access_stage }})"
+  ansible.builtin.fail:
+    msg: |-
+      {{ access_all | length }} ERISIM SORUNU BULUNDU - duzeltip ayni komutu tekrar calistirin:
+
+      {% for p in access_all %}
+      {{ loop.index }}) {{ p }}
+
+      {% endfor %}
+  vars:
+    access_all: >-
+      {{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('access_problems', 'defined')
+         | map(attribute='access_problems') | flatten }}
+  when: access_all | length > 0
+  run_once: true

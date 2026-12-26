@@ -1,0 +1,38 @@
+---
+# 8472/udp kapaliysa node'lar Ready gorunur ama pod'lar node'lar arasi konusamaz.
+# UDP dogrudan denenemez; her node, CoreDNS pod'larina pod agi uzerinden baglanir.
+
+- name: "Erisim | CoreDNS pod adreslerini al"
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n kube-system
+    get pods -l k8s-app=kube-dns --field-selector=status.phase=Running
+    -o 'jsonpath={range .items[*]}{.spec.nodeName}={.status.podIP}{"\n"}{end}'
+  delegate_to: "{{ groups[cluster_masters_group][0] }}"
+  register: access_dns_pods
+  until: access_dns_pods.rc == 0 and access_dns_pods.stdout_lines | length > 0
+  retries: 20
+  delay: 6
+  changed_when: false
+
+- name: "Erisim | Pod agi uzerinden CoreDNS'e baglan"
+  net_check:
+    source_name: "{{ inventory_hostname }}"
+    source_ip: "{{ ansible_host }}"
+    timeout: "{{ access_timeout }}"
+    attempts: 6
+    rules:
+      - hosts: "{{ dict([item.split('=')]) }}"
+        ports: [53]
+        why: "Node'lar arasi pod trafigi (VXLAN) calismiyor; pod'lar DNS ve servislere ulasamaz"
+        listening: true
+        fix: >-
+          {{ item.split('=')[0] }} ile {{ inventory_hostname }} ({{ ansible_host }}) arasinda iki yonde
+          {{ '4789' if cni_plugin == 'calico' else '8472' }}/udp erisimini acin:
+          sudo ufw allow {{ '4789' if cni_plugin == 'calico' else '8472' }}/udp
+        service_hint: "CoreDNS pod'unu kontrol edin: kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide"
+  loop: "{{ access_dns_pods.stdout_lines }}"
+  register: access_overlay
+
+- name: "Erisim | Pod agi sonucunu kaydet"
+  ansible.builtin.set_fact:
+    access_problems: "{{ access_overlay.results | map(attribute='problems') | flatten }}"

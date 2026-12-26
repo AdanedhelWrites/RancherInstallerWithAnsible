@@ -1,0 +1,11 @@
+---
+# "kubectl get nodes" ciktisindan (ad=True/False) Ready olan node'lar
+ready_nodes: >-
+  {{ node_ready_states.stdout_lines | default([]) | select('search', '=True$')
+     | map('regex_replace', '=True$', '') | list }}
+
+# Inventory'de olup Ready olmayan sunucular (inventory adlariyla)
+missing_hosts: >-
+  {{ dict(groups[cluster_group] | zip(cluster_node_names)) | dict2items
+     | rejectattr('value', 'in', ready_nodes) | map(attribute='key') | list }}
+cluster_node_names: "{{ groups[cluster_group] | map('extract', hostvars) | map(attribute='k8s_node_name') | list }}"

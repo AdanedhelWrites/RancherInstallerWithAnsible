@@ -1,0 +1,24 @@
+---
+- name: "Erisim | Indirme adreslerine cikis (DNS + 443)"
+  net_check:
+    source_name: "{{ inventory_hostname }}"
+    source_ip: "{{ access_source_ip }}"
+    timeout: "{{ access_timeout }}"
+    rules:
+      - hosts: "{{ dict(access_addresses | zip(access_addresses)) }}"
+        ports: [443]
+        why: "Docker, kubectl, Helm ve container imajlari bu adreslerden iner"
+        kind: internet
+        listening: true
+        service_hint: "Cikis trafigi reddediliyor; {{ inventory_hostname }} sunucusunun TCP 443 cikisini acin."
+  vars:
+    access_source_ip: "{{ rancher_ip if inventory_hostname in groups['rancher'] else ansible_host }}"
+    access_addresses: >-
+      {{ (access_internet_docker_hosts if inventory_hostname in groups['docker_hosts'] | default([]) else [])
+         + (access_internet_first_master
+            if inventory_hostname in groups['masters'] | default([]) and is_first_master | bool else []) }}
+  register: access_internet
+
+- name: "Erisim | Internet sonucunu kaydet"
+  ansible.builtin.set_fact:
+    access_problems: "{{ access_internet.problems }}"

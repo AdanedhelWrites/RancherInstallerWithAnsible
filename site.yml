@@ -24,12 +24,25 @@
 # =============================================
 # PHASE 0: Preflight (Tum Sunucular)
 # =============================================
+- name: "PHASE 0 | SSH ve Sudo Erisimi"
+  hosts: all_nodes
+  gather_facts: false
+  become: false
+  tags: [phase0, preflight, access]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: ssh
+
 - name: "PHASE 0 | Preflight Kontrolleri"
   hosts: all_nodes
   become: true
-  tags: [phase0, preflight]
+  tags: [phase0, preflight, access]
   roles:
     - preflight
+    - role: access_check
+      vars:
+        access_stage: internet
 
 # =============================================
 # PHASE 1: OS Hazirlik (Tum Sunucular - Paralel)
@@ -70,6 +83,19 @@
   tags: [phase4, rancher]
   roles:
     - rancher_server
+
+# =============================================
+# Erisim Kontrolu: node'lar -> Rancher, NFS ve birbirleri
+# Firewall kurallari (Phase 3) ve Rancher (Phase 4) hazir olduktan sonra, kayittan once
+# =============================================
+- name: "PHASE 5 | Erisim Kontrolu (Node'lar)"
+  hosts: k8s_nodes
+  become: false
+  tags: [phase5, phase5b, access]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: network
 
 # =============================================
 # PHASE 5a: Cluster Olusturma (Rancher API, tum cluster'lar)
@@ -115,6 +141,18 @@
       when: not is_first_master | bool
   roles:
     - kubectl_setup
+
+# =============================================
+# PHASE 5d: Node'lar arasi pod agi (VXLAN)
+# =============================================
+- name: "PHASE 5d | Pod Agi Kontrolu"
+  hosts: k8s_nodes
+  become: true
+  tags: [phase5, phase5d]
+  roles:
+    - role: access_check
+      vars:
+        access_stage: overlay
 
 # =============================================
 # PHASE 6: NFS Server Kurulumu (tum cluster sub-dizinleri)
@@ -216,4 +254,6 @@
 
           Yeni cluster eklemek icin:
             ./scripts/add-cluster.sh && ansible-playbook cluster-add.yml -e target_cluster=<ad> --ask-vault-pass
+          Mevcut cluster'a worker/master eklemek icin:
+            ./scripts/add-node.sh <cluster> <worker|master> <IP> && ansible-playbook cluster-add.yml -e target_cluster=<cluster> --ask-vault-pass
           ============================================

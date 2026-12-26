@@ -1,0 +1,62 @@
+---
+# Kontrol makinesinden sunuculara SSH ve sudo. Python/facts gerektirmez.
+
+- name: "Erisim | SSH portu (22) acik mi"
+  net_check:
+    source_name: "kontrol makinesi"
+    source_ip: "{{ rancher_ip }}"
+    timeout: "{{ access_timeout }}"
+    rules:
+      - hosts: "{{ {inventory_hostname: ansible_host} }}"
+        ports: ["{{ ansible_port | default(22) }}"]
+        why: "Ansible sunuculari SSH ile kurar"
+        listening: true
+        service_hint: "{{ inventory_hostname }} uzerinde SSH servisini baslatin: sudo systemctl enable --now ssh"
+        fix: >-
+          {{ inventory_hostname }} acik mi ve IP'si ({{ ansible_host }}) dogru mu bakin. Aciksa {{ rancher_ip }}
+          kaynagindan TCP {{ ansible_port | default(22) }} erisimini acin:
+          sudo ufw allow from {{ rancher_ip }} to any port {{ ansible_port | default(22) }} proto tcp
+  delegate_to: localhost
+  become: false
+  register: access_ssh_port
+  # ansible_connection'a bakilmaz: delegate_to localhost iken her host icin 'local' gorunur
+  when: inventory_hostname not in groups['rancher']
+
+- name: "Erisim | SSH girisi ve sudo yetkisi"
+  ansible.builtin.raw: id -u
+  become: true
+  register: access_login
+  changed_when: false
+  ignore_errors: true  # sonuc asagida okunabilir mesaja cevrilir
+  ignore_unreachable: true
+  when: access_ssh_port.problems | default([]) | length == 0
+
+- name: "Erisim | SSH sonucunu degerlendir"
+  ansible.builtin.set_fact:
+    access_problems: >-
+      {{ access_ssh_port.problems | default([])
+         if access_ssh_port.problems | default([]) | length > 0
+         else [] if (access_login.stdout | default('') | trim).endswith('0') and access_login.rc | default(1) == 0
+         else [[access_who ~ access_reason[0], '    Neden:   ' ~ access_reason[1], '    Cozum:   ' ~ access_reason[2]] | join(access_nl)] }}
+  vars:
+    access_nl: "\n"
+    access_user: "{{ ansible_user | default('mevcut kullanici') }}"
+    access_who: "kontrol makinesi -> {{ inventory_hostname }} ({{ ansible_host }}), kullanici '{{ access_user }}': "
+    access_raw: >-
+      {{ (access_login.msg | default('') ~ ' ' ~ access_login.stderr | default('') ~ ' '
+          ~ access_login.stdout | default('')) | trim }}
+    # [sorun, neden, cozum]
+    access_reason: >-
+      {{ ['SUNUCU KIMLIGI DEGISMIS', 'SSH parmak izi kayittakinden farkli',
+          'Sunucuyu siz yeniden kurduysaniz: ssh-keygen -R ' ~ ansible_host ~ ' && ./scripts/distribute-ssh-keys.sh']
+         if 'IDENTIFICATION HAS CHANGED' in access_raw
+         else ['SUNUCU KIMLIGI KAYITLI DEGIL', 'Bu sunucuya ilk kez baglaniliyor', './scripts/distribute-ssh-keys.sh']
+         if 'Host key verification failed' in access_raw
+         else ['SSH KEY KABUL EDILMEDI', 'Ansible sunucuya sifresiz giris yapar',
+               './scripts/distribute-ssh-keys.sh --password']
+         if 'Permission denied' in access_raw
+         else ['SUDO YETKISI YOK (sifresiz)', 'Paket, firewall ve servis kurulumu root yetkisi ister',
+               'Sunucuda root olarak: echo "' ~ access_user ~ ' ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-ansible'
+               ~ ' && chmod 440 /etc/sudoers.d/90-ansible']
+         if access_raw is search('sudo|password is required', ignorecase=true)
+         else ['BAGLANTI KURULAMADI', access_raw, 'ssh -v ' ~ access_user ~ '@' ~ ansible_host ~ ' ile ayrintiya bakin'] }}

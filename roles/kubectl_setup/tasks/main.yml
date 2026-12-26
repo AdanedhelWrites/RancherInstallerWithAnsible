@@ -13,22 +13,68 @@
     path: /etc/rancher/rke2/rke2.yaml
     timeout: "{{ rke2_ready_timeout }}"
     state: present
+    msg: >-
+      {{ inventory_hostname }} uzerinde RKE2 {{ rke2_ready_timeout }} saniyede baslamadi. Rancher UI >
+      Cluster Management > {{ cluster_name }} > Conditions ve bu sunucuda
+      'sudo journalctl -u rancher-system-agent -u rke2-server -n 50' ciktisina bakin.
 
-- name: "Phase 5c | Tum node'larin Ready olmasini bekle ({{ cluster_name }}, beklenen {{ expected_node_count }})"
+- name: "Phase 5c | Tum node'larin Ready olmasini bekle ({{ cluster_name }}, beklenen {{ groups[cluster_group] | length }})"
   ansible.builtin.command: >-
     /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes
-    -o 'jsonpath={range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
-  vars:
-    expected_node_count: "{{ groups[cluster_masters_group] | length + groups[cluster_workers_group] | length }}"
+    -o 'jsonpath={range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
   register: node_ready_states
   until: >-
-    node_ready_states.rc == 0 and
-    (node_ready_states.stdout_lines | length) == (expected_node_count | int) and
-    (node_ready_states.stdout_lines | reject('equalto', 'True') | list | length) == 0
+    node_ready_states.rc == 0 and missing_hosts | length == 0
   retries: "{{ (rke2_ready_timeout | int / 15) | int }}"
   delay: 15
   changed_when: false
   failed_when: false
+
+# Eksik node varsa sessizce devam edilmez: hangisi oldugu, servis durumu ve hatalari gosterilir
+- name: "Phase 5c | Hazir olmayan node'larin nedenini Kubernetes'ten al"
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes
+    -o 'jsonpath={range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].message}{"\n"}{end}'
+  register: node_messages
+  changed_when: false
+  failed_when: false
+  when: missing_hosts | length > 0
+
+- name: "Phase 5c | Hazir olmayan node'larin servis durumunu ve hatalarini topla"
+  ansible.builtin.shell:
+    cmd: |
+      for svc in rancher-system-agent {{ 'rke2-server' if hostvars[item].is_master_node | bool else 'rke2-agent' }}; do
+        echo "servis $svc: $(systemctl is-active "$svc")"
+      done
+      journalctl -u rancher-system-agent -u rke2-server -u rke2-agent --since '-{{ rke2_ready_timeout }}s' --no-pager -o cat \
+        | grep -E 'level=(error|fatal)|\[(ERROR|FATAL)\]' \
+        | sed -E 's/K10[0-9a-f]+::[^ "]+/***/g; s/([Tt]oken|[Pp]assword)[=: ]+[^ "]+/\1=***/g' \
+        | cut -c1-300 | tail -n 5 || true
+  loop: "{{ missing_hosts }}"
+  delegate_to: "{{ item }}"
+  register: missing_logs
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+
+- name: "Phase 5c | Hazir olmayan node varsa dur ({{ cluster_name }})"
+  ansible.builtin.fail:
+    msg: |-
+      {{ missing_hosts | length }} NODE CLUSTER'A KATILAMADI ({{ cluster_name }}, {{ rke2_ready_timeout }} sn beklendi):
+
+      {% for r in missing_logs.results %}
+      {% set n = hostvars[r.item].k8s_node_name %}
+      {{ loop.index }}) {{ n }} ({{ hostvars[r.item].ansible_host }}): {{
+         'CLUSTER ICINDE YOK' if node_ready_states.stdout_lines | select('match', n ~ '=') | list | length == 0
+         else 'kayitli ama READY DEGIL' }}
+          Kubernetes: {{ node_messages.stdout_lines | select('match', n ~ '=') | map('regex_replace', '^[^=]*=', '') | first | default('kayit yok, node hic baglanmamis') }}
+      {% for l in r.stdout_lines | default(['(sunucuya SSH ile ulasilamadi)'], true) %}
+          {{ l }}
+      {% endfor %}
+          Ayrinti:  ssh {{ hostvars[r.item].ansible_host }} sudo journalctl -u rancher-system-agent -u rke2-server -u rke2-agent -n 50
+
+      {% endfor %}
+  when: missing_hosts | length > 0
 
 - name: "Phase 5c | Kullanici bilgisi"
   ansible.builtin.set_fact:
