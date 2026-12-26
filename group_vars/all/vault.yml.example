@@ -1,0 +1,11 @@
+---
+# =============================================================================
+# Ornek vault dosyasi
+# =============================================================================
+# Gercek dosyayi sifreli olusturun:
+#   ansible-vault create group_vars/all/vault.yml
+# ve icine asagidaki degiskenleri girin. (vault.yml gitignore'dadir.)
+# Rancher minimum sifre uzunlugu: 12 karakter
+# =============================================================================
+vault_rancher_bootstrap_password: ""
+vault_rancher_admin_password: ""

@@ -1,0 +1,16 @@
+---
+# Test PVC - NFS Provisioner dogrulama icin (Phase 8 olusturur ve siler)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nfs-test-claim
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: infrastructure-builder
+spec:
+  storageClassName: {{ nfs_storage_class_name }}
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Mi

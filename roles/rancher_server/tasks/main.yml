@@ -1,0 +1,183 @@
+---
+# =============================================================================
+# Phase 4: Rancher Server Kurulumu ve API Bootstrap (ADR-0004)
+# =============================================================================
+# 1. Rancher container'i calistir (CATTLE_BOOTSTRAP_PASSWORD ile)
+# 2. Rancher'in hazir olmasini bekle (/ping)
+# 3. Login: once admin sifresi, olmazsa bootstrap sifresi
+# 4. Bootstrap ile girildiyse admin sifresini degistir
+# 5. Server URL ayarla
+# 6. API token'i hazirla (rancher_api rolu; yoksa / suresi dolduysa yenilenir)
+#
+# TLS: Rancher'in kendi CA'si container icinden (yerel, ag uzerinden degil)
+# okunur ve tum API cagrilari bu CA ile dogrulanir.
+# Tekrar calistirilabilir: ikinci calistirma hicbir seyi degistirmez.
+# =============================================================================
+
+- name: "Phase 4 | Rancher data dizinini olustur"
+  ansible.builtin.file:
+    path: "{{ rancher_data_dir }}"
+    state: directory
+    mode: '0755'
+
+# -- Rancher Container --
+- name: "Phase 4 | Mevcut Rancher container'ini kontrol et"
+  ansible.builtin.command: >-
+    docker ps -a --filter "name=^/{{ rancher_container_name }}$"
+    --format "{{ '{{' }}.State{{ '}}' }}"
+  register: rancher_container_state
+  changed_when: false
+
+- name: "Phase 4 | Rancher container'ini calistir"
+  ansible.builtin.command: >-
+    docker run -d
+    --restart=unless-stopped
+    -p {{ rancher_http_port }}:80
+    -p {{ rancher_https_port }}:443
+    --name {{ rancher_container_name }}
+    --privileged
+    -v {{ rancher_data_dir }}:/var/lib/rancher
+    -e CATTLE_BOOTSTRAP_PASSWORD={{ rancher_bootstrap_password }}
+    rancher/rancher:{{ rancher_version }}
+  when: rancher_container_state.stdout | trim == ""
+  changed_when: true
+  no_log: true
+
+- name: "Phase 4 | Durmus Rancher container'ini baslat"
+  ansible.builtin.command: "docker start {{ rancher_container_name }}"
+  when:
+    - rancher_container_state.stdout | trim != ""
+    - rancher_container_state.stdout | trim != "running"
+  changed_when: true
+
+# -- Rancher CA'si (yerel kanaldan: docker exec) --
+- name: "Phase 4 | Rancher CA'sinin olusmasini bekle (max {{ rancher_wait_timeout }}s)"
+  ansible.builtin.command: >-
+    docker exec {{ rancher_container_name }}
+    kubectl get settings.management.cattle.io cacerts -o jsonpath={.value}
+  register: rancher_ca_setting
+  until: "'BEGIN CERTIFICATE' in rancher_ca_setting.stdout"
+  retries: "{{ (rancher_wait_timeout | int / rancher_wait_delay | int) | int }}"
+  delay: "{{ rancher_wait_delay }}"
+  changed_when: false
+
+- name: "Phase 4 | Rancher CA'sini dosyaya yaz"
+  ansible.builtin.copy:
+    content: "{{ rancher_ca_setting.stdout | trim }}\n"
+    dest: "{{ rancher_ca_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+
+# -- Rancher Hazirlik Kontrolu --
+- name: "Phase 4 | Rancher'in hazir olmasini bekle (max {{ rancher_wait_timeout }}s)"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/ping"
+    ca_path: "{{ rancher_ca_file }}"
+    status_code: 200
+    return_content: true
+  register: rancher_ping
+  until: rancher_ping.status == 200 and rancher_ping.content is search("pong")
+  retries: "{{ (rancher_wait_timeout | int / rancher_wait_delay | int) | int }}"
+  delay: "{{ rancher_wait_delay }}"
+
+- name: "Phase 4 | Rancher hazir"
+  ansible.builtin.debug:
+    msg: "Rancher {{ rancher_version }} ayakta: {{ rancher_server_url }}"
+
+# -- Login (admin sifresi -> bootstrap sifresi) --
+- name: "Phase 4 | Admin sifresi ile giris dene"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3-public/localProviders/local?action=login"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    body_format: json
+    body:
+      username: "admin"
+      password: "{{ rancher_admin_password }}"
+      responseType: "token"
+    status_code: [201, 401, 404, 500, 502, 503]
+    return_content: true
+  register: login_admin
+  until: login_admin.status in [201, 401]
+  retries: 30
+  delay: 10
+  no_log: true
+
+- name: "Phase 4 | Bootstrap sifresi ile giris dene"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3-public/localProviders/local?action=login"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    body_format: json
+    body:
+      username: "admin"
+      password: "{{ rancher_bootstrap_password }}"
+      responseType: "token"
+    status_code: [201, 401, 404, 500, 502, 503]
+    return_content: true
+  register: login_bootstrap
+  when: login_admin.status != 201
+  until: login_bootstrap.status in [201, 401]
+  retries: 30
+  delay: 10
+  no_log: true
+
+- name: "Phase 4 | Giris basarisiz"
+  ansible.builtin.fail:
+    msg: >-
+      Rancher'a ne admin ne de bootstrap sifresiyle giris yapilamadi.
+      vault_rancher_admin_password / vault_rancher_bootstrap_password degerlerini kontrol edin.
+  when:
+    - login_admin.status != 201
+    - (login_bootstrap.status | default(0)) != 201
+
+- name: "Phase 4 | Login token'i kaydet"
+  ansible.builtin.set_fact:
+    rancher_login_token: "{{ login_admin.json.token if login_admin.status == 201 else login_bootstrap.json.token }}"
+    rancher_first_boot: "{{ login_admin.status != 201 }}"
+  no_log: true
+
+# -- Admin Sifresini Degistir (sadece ilk bootstrap'ta) --
+- name: "Phase 4 | Admin sifresini degistir"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/users?action=changepassword"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_login_token }}"
+    body_format: json
+    body:
+      currentPassword: "{{ rancher_bootstrap_password }}"
+      newPassword: "{{ rancher_admin_password }}"
+    status_code: [200, 422]
+  when: rancher_first_boot | bool
+  no_log: true
+
+# -- Server URL --
+- name: "Phase 4 | Server URL'i ayarla"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/settings/server-url"
+    method: PUT
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_login_token }}"
+    body_format: json
+    body:
+      name: "server-url"
+      value: "{{ rancher_server_url }}"
+    status_code: 200
+
+# -- API Token (dosyada yoksa veya suresi dolduysa yenilenir) --
+- name: "Phase 4 | API token'ini hazirla"
+  ansible.builtin.include_role:
+    name: rancher_api
+
+- name: "Phase 4 | Rancher kurulumu tamamlandi"
+  ansible.builtin.debug:
+    msg: |
+      Rancher Server hazir:
+        URL: {{ rancher_server_url }}
+        Version: {{ rancher_version }}
+        API token: {{ rancher_api_token_file }}
+        Ilk bootstrap: {{ rancher_first_boot }}

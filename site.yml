@@ -3,29 +3,40 @@
 #  InfrastructureBuilder - Multi-Cluster Orchestrator
 # =============================================================================
 #  Rancher + RKE2 Kubernetes + NFS Provisioner
-#  Tek komutla sifirdan komple multi-cluster altyapi kurulumu
+#  Tek komutla sifirdan komple multi-cluster altyapi kurulumu.
+#
+#  Bu dosya cluster adi ICERMEZ. Cluster'lar inventory'deki
+#  cluster_<ad>_masters / cluster_<ad>_workers gruplarindan turetilir (ADR-0005).
+#  Yeni cluster eklemek icin: scripts/add-cluster.sh + cluster-add.yml
 #
 #  Kullanim:
-#    ansible-playbook -i inventory.ini site.yml --ask-vault-pass
+#    ansible-playbook site.yml --ask-vault-pass
 #
-#  Belirli bir phase'den baslatmak icin:
-#    ansible-playbook -i inventory.ini site.yml --tags phase6
+#  Belirli phase'ler:
+#    ansible-playbook site.yml --tags phase6
+#    ansible-playbook site.yml --tags "phase5,phase8" --limit cluster_staging,rancher
 #
-#  Sadece belirli bir cluster icin (ornek: production):
-#    ansible-playbook -i inventory.ini site.yml --tags cluster_production
-#
-#  MULTI-CLUSTER YAPI:
-#    Phase 1-4: Tum sunucularda bir kez calisir (OS, Docker, Firewall, Rancher)
-#    Phase 5-8: Her cluster icin tekrarlanir (Cluster, Registration, kubectl, NFS)
-#    NFS Server (Phase 6): Bir kez calisir, tum cluster sub-dizinlerini olusturur
+#  Phase 1-4: Tum sunucularda bir kez (OS, Docker, Firewall, Rancher)
+#  Phase 5a:  Rancher host'unda tum cluster'lar icin dongu
+#  Phase 5b-8: Her node kendi cluster'ini group_vars'tan bilir
 # =============================================================================
+
+# =============================================
+# PHASE 0: Preflight (Tum Sunucular)
+# =============================================
+- name: "PHASE 0 | Preflight Kontrolleri"
+  hosts: all_nodes
+  become: true
+  tags: [phase0, preflight]
+  roles:
+    - preflight
 
 # =============================================
 # PHASE 1: OS Hazirlik (Tum Sunucular - Paralel)
 # =============================================
 - name: "PHASE 1 | OS Hazirlik - Tum Sunucular"
   hosts: all_nodes
-  become: yes
+  become: true
   tags: [phase1, os, common]
   roles:
     - common
@@ -33,10 +44,9 @@
 # =============================================
 # PHASE 2: Docker Kurulumu (Rancher + K8s Nodes)
 # =============================================
-# NFS server'a Docker kurulmaz (gerek yok)
 - name: "PHASE 2 | Docker Kurulumu"
   hosts: docker_hosts
-  become: yes
+  become: true
   tags: [phase2, docker]
   roles:
     - docker
@@ -46,7 +56,7 @@
 # =============================================
 - name: "PHASE 3 | Firewall Konfigurasyonu"
   hosts: all_nodes
-  become: yes
+  become: true
   tags: [phase3, firewall]
   roles:
     - firewall
@@ -56,280 +66,154 @@
 # =============================================
 - name: "PHASE 4 | Rancher Server Kurulumu ve API Bootstrap"
   hosts: rancher
-  become: yes
+  become: true
   tags: [phase4, rancher]
   roles:
-    - rancher-server
+    - rancher_server
 
 # =============================================
-# PHASE 5a: Cluster Olusturma - PRODUCTION
+# PHASE 5a: Cluster Olusturma (Rancher API, tum cluster'lar)
 # =============================================
-- name: "PHASE 5a | RKE2 Custom Cluster Olustur: production"
+- name: "PHASE 5a | RKE2 Custom Cluster'lari Olustur"
   hosts: rancher
-  become: yes
-  tags: [phase5, phase5a, cluster, cluster_production]
-  vars:
-    cluster_name: "production"
-    cluster_nfs_subpath: "production"
-  vars_files:
-    - group_vars/clusters/production.yml
+  become: true
+  tags: [phase5, phase5a, cluster]
   roles:
-    - rancher-cluster
+    - rancher_cluster
 
 # =============================================
-# PHASE 5b-master: Master Node Registration - PRODUCTION (Seri)
+# PHASE 5b: Master Node Registration (Seri - etcd quorum)
 # =============================================
-- name: "PHASE 5b | Master Node'lari Kaydet - production (Seri)"
-  hosts: cluster_production_masters
-  become: yes
+- name: "PHASE 5b | Master Node'lari Kaydet (Seri)"
+  hosts: masters
+  become: true
   serial: 1
-  tags: [phase5, phase5b, registration, masters, cluster_production]
-  vars:
-    current_masters_group: "cluster_production_masters"
-    current_workers_group: "cluster_production_workers"
-  vars_files:
-    - group_vars/clusters/production.yml
+  tags: [phase5, phase5b, registration, masters]
   roles:
-    - node-registration
+    - node_registration
 
 # =============================================
-# PHASE 5b-worker: Worker Node Registration - PRODUCTION (Paralel)
+# PHASE 5b: Worker Node Registration (Paralel)
 # =============================================
-- name: "PHASE 5b | Worker Node'lari Kaydet - production (Paralel)"
-  hosts: cluster_production_workers
-  become: yes
-  tags: [phase5, phase5b, registration, workers, cluster_production]
-  vars:
-    current_masters_group: "cluster_production_masters"
-    current_workers_group: "cluster_production_workers"
-  vars_files:
-    - group_vars/clusters/production.yml
+- name: "PHASE 5b | Worker Node'lari Kaydet (Paralel)"
+  hosts: workers
+  become: true
+  tags: [phase5, phase5b, registration, workers]
   roles:
-    - node-registration
+    - node_registration
 
 # =============================================
-# PHASE 5c: kubectl + Helm - PRODUCTION (Master1)
+# PHASE 5c: kubectl + Helm (Her cluster'in ilk master'i)
 # =============================================
-- name: "PHASE 5c | kubectl ve Helm Kurulumu - production"
-  hosts: cluster_production_masters[0]
-  become: yes
-  tags: [phase5, phase5c, kubectl, helm, cluster_production]
-  vars_files:
-    - group_vars/clusters/production.yml
+- name: "PHASE 5c | kubectl ve Helm Kurulumu"
+  hosts: masters
+  become: true
+  tags: [phase5, phase5c, kubectl, helm]
+  pre_tasks:
+    - name: "PHASE 5c | Sadece cluster'in ilk master'inda calis"
+      ansible.builtin.meta: end_host
+      when: not is_first_master | bool
   roles:
-    - kubectl-setup
+    - kubectl_setup
 
 # =============================================
-# PHASE 5a: Cluster Olusturma - STAGING
-# =============================================
-- name: "PHASE 5a | RKE2 Custom Cluster Olustur: staging"
-  hosts: rancher
-  become: yes
-  tags: [phase5, phase5a, cluster, cluster_staging]
-  vars:
-    cluster_name: "staging"
-    cluster_nfs_subpath: "staging"
-  vars_files:
-    - group_vars/clusters/staging.yml
-  roles:
-    - rancher-cluster
-
-# =============================================
-# PHASE 5b-master: Master Node Registration - STAGING (Seri)
-# =============================================
-- name: "PHASE 5b | Master Node'lari Kaydet - staging (Seri)"
-  hosts: cluster_staging_masters
-  become: yes
-  serial: 1
-  tags: [phase5, phase5b, registration, masters, cluster_staging]
-  vars:
-    current_masters_group: "cluster_staging_masters"
-    current_workers_group: "cluster_staging_workers"
-  vars_files:
-    - group_vars/clusters/staging.yml
-  roles:
-    - node-registration
-
-# =============================================
-# PHASE 5b-worker: Worker Node Registration - STAGING (Paralel)
-# =============================================
-- name: "PHASE 5b | Worker Node'lari Kaydet - staging (Paralel)"
-  hosts: cluster_staging_workers
-  become: yes
-  tags: [phase5, phase5b, registration, workers, cluster_staging]
-  vars:
-    current_masters_group: "cluster_staging_masters"
-    current_workers_group: "cluster_staging_workers"
-  vars_files:
-    - group_vars/clusters/staging.yml
-  roles:
-    - node-registration
-
-# =============================================
-# PHASE 5c: kubectl + Helm - STAGING (Master1)
-# =============================================
-- name: "PHASE 5c | kubectl ve Helm Kurulumu - staging"
-  hosts: cluster_staging_masters[0]
-  become: yes
-  tags: [phase5, phase5c, kubectl, helm, cluster_staging]
-  vars_files:
-    - group_vars/clusters/staging.yml
-  roles:
-    - kubectl-setup
-
-# =============================================
-# PHASE 6: NFS Server Kurulumu (Bir kez - tum cluster sub-dizinleri)
+# PHASE 6: NFS Server Kurulumu (tum cluster sub-dizinleri)
 # =============================================
 - name: "PHASE 6 | NFS Server Kurulumu"
   hosts: nfs
-  become: yes
+  become: true
   tags: [phase6, nfs, nfs-server]
   roles:
-    - nfs-server
+    - nfs_server
 
 # =============================================
 # PHASE 7: NFS Client Kurulumu (Tum K8s Nodes)
 # =============================================
 - name: "PHASE 7 | NFS Client Kurulumu"
   hosts: k8s_nodes
-  become: yes
+  become: true
   tags: [phase7, nfs, nfs-client]
   roles:
-    - nfs-client
+    - nfs_client
 
 # =============================================
-# PHASE 8: NFS Provisioner - PRODUCTION
+# PHASE 8: NFS Provisioner (Her cluster'in ilk master'i)
 # =============================================
-- name: "PHASE 8 | NFS Provisioner Kurulumu - production"
-  hosts: cluster_production_masters[0]
-  become: yes
-  tags: [phase8, nfs, nfs-provisioner, helm, cluster_production]
-  vars_files:
-    - group_vars/clusters/production.yml
+- name: "PHASE 8 | NFS Provisioner Kurulumu"
+  hosts: masters
+  become: true
+  tags: [phase8, nfs, nfs-provisioner, helm]
+  pre_tasks:
+    - name: "PHASE 8 | Sadece cluster'in ilk master'inda calis"
+      ansible.builtin.meta: end_host
+      when: not is_first_master | bool
   roles:
-    - nfs-provisioner
+    - nfs_provisioner
 
 # =============================================
-# PHASE 8: NFS Provisioner - STAGING
+# FINAL: Kurulum Ozeti
 # =============================================
-- name: "PHASE 8 | NFS Provisioner Kurulumu - staging"
-  hosts: cluster_staging_masters[0]
-  become: yes
-  tags: [phase8, nfs, nfs-provisioner, helm, cluster_staging]
-  vars_files:
-    - group_vars/clusters/staging.yml
-  roles:
-    - nfs-provisioner
-
-# =============================================
-# FINAL: Kurulum Ozeti (Her cluster icin)
-# =============================================
-- name: "FINAL | Kurulum Ozeti - production"
-  hosts: cluster_production_masters[0]
-  become: yes
-  tags: [final, summary, cluster_production]
-  vars_files:
-    - group_vars/clusters/production.yml
+- name: "FINAL | Cluster Ozetleri"
+  hosts: masters
+  become: true
+  tags: [final, summary]
+  pre_tasks:
+    - name: "FINAL | Sadece cluster'in ilk master'inda calis"
+      ansible.builtin.meta: end_host
+      when: not is_first_master | bool
   tasks:
-    - name: "FINAL | Cluster node durumlarini al (production)"
-      command: kubectl get nodes -o wide
+    - name: "FINAL | Cluster node durumlarini al ({{ cluster_name }})"
+      ansible.builtin.command: kubectl get nodes -o wide
       environment:
         KUBECONFIG: /etc/rancher/rke2/rke2.yaml
       register: final_nodes
       changed_when: false
 
-    - name: "FINAL | StorageClass durumunu al (production)"
-      command: kubectl get sc
+    - name: "FINAL | StorageClass durumunu al ({{ cluster_name }})"
+      ansible.builtin.command: kubectl get sc
       environment:
         KUBECONFIG: /etc/rancher/rke2/rke2.yaml
       register: final_sc
       changed_when: false
 
-    - name: "============================================"
-      debug:
+    - name: "FINAL | Ozet ({{ cluster_name }})"
+      ansible.builtin.debug:
         msg: |
           ============================================
-           PRODUCTION CLUSTER - KURULUM TAMAMLANDI
+           CLUSTER '{{ cluster_name | upper }}' - KURULUM TAMAMLANDI
           ============================================
+          Rancher Server: {{ rancher_server_url }}
+          Kubernetes:     {{ kubernetes_version }}
+          CNI:            {{ cni_plugin }}
+          NFS:            {{ nfs_server_ip }}:{{ nfs_path }}/{{ cluster_nfs_subpath }}
+          StorageClass:   {{ nfs_storage_class_name }} (default)
+          kubeconfig:     {{ inventory_hostname }}:~/.kube/config
 
-          Rancher Server: {{ hostvars[groups['rancher'][0]]['rancher_server_url'] }}
-          Cluster: {{ cluster_name }}
-          Kubernetes: {{ kubernetes_version }}
-          CNI: {{ cni_plugin }}
-          NFS Server: {{ nfs_server_ip }}:{{ nfs_path }}/{{ cluster_nfs_subpath }}
-          StorageClass: nfs-client (default)
-
-          --- CLUSTER NODES ---
+          --- NODES ---
           {{ final_nodes.stdout }}
 
           --- STORAGE CLASSES ---
           {{ final_sc.stdout }}
-
-          ============================================
-
-- name: "FINAL | Kurulum Ozeti - staging"
-  hosts: cluster_staging_masters[0]
-  become: yes
-  tags: [final, summary, cluster_staging]
-  vars_files:
-    - group_vars/clusters/staging.yml
-  tasks:
-    - name: "FINAL | Cluster node durumlarini al (staging)"
-      command: kubectl get nodes -o wide
-      environment:
-        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
-      register: final_nodes
-      changed_when: false
-
-    - name: "FINAL | StorageClass durumunu al (staging)"
-      command: kubectl get sc
-      environment:
-        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
-      register: final_sc
-      changed_when: false
-
-    - name: "============================================"
-      debug:
-        msg: |
-          ============================================
-           STAGING CLUSTER - KURULUM TAMAMLANDI
-          ============================================
-
-          Rancher Server: {{ hostvars[groups['rancher'][0]]['rancher_server_url'] }}
-          Cluster: {{ cluster_name }}
-          Kubernetes: {{ kubernetes_version }}
-          CNI: {{ cni_plugin }}
-          NFS Server: {{ nfs_server_ip }}:{{ nfs_path }}/{{ cluster_nfs_subpath }}
-          StorageClass: nfs-client (default)
-
-          --- CLUSTER NODES ---
-          {{ final_nodes.stdout }}
-
-          --- STORAGE CLASSES ---
-          {{ final_sc.stdout }}
-
-          ============================================
 
 - name: "FINAL | Genel Ozet"
   hosts: rancher
-  become: yes
+  become: false
+  gather_facts: false
   tags: [final, summary]
   tasks:
-    - name: "============================================"
-      debug:
+    - name: "FINAL | Genel Ozet"
+      ansible.builtin.debug:
         msg: |
           ============================================
            INFRASTRUCTURE BUILDER - TUM KURULUMLAR TAMAMLANDI
           ============================================
+          Rancher UI:   {{ rancher_server_url }}  (kullanici: admin)
+          Cluster'lar:  {{ infra_clusters | join(', ') }}
+          NFS Server:   {{ nfs_server_ip }}:{{ nfs_path }}
+          {% for c in infra_clusters %}
+            - {{ nfs_path }}/{{ hostvars[groups['cluster_' ~ c ~ '_masters'][0]]['cluster_nfs_subpath'] | default(c) }}  ({{ c }})
+          {% endfor %}
 
-          Rancher Server: {{ rancher_server_url }}
-          Cluster'lar: production, staging
-          Kubernetes: {{ kubernetes_version | default('v1.30.5+rke2r1') }}
-          CNI: canal
-          NFS Server: {{ nfs_server_ip }}:{{ nfs_path }}
-            - /production (production cluster)
-            - /staging (staging cluster)
-
-          ============================================
-           Tum islemler basariyla tamamlandi!
+          Yeni cluster eklemek icin:
+            ./scripts/add-cluster.sh && ansible-playbook cluster-add.yml -e target_cluster=<ad> --ask-vault-pass
           ============================================

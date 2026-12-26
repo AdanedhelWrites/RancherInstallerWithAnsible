@@ -1,0 +1,160 @@
+---
+# =============================================================================
+# Phase 5c: kubectl + Helm Kurulumu (Her cluster'in ilk master'inda)
+# =============================================================================
+# kubectl surumu kubernetes_version'dan turetilir, Helm pinli tarball ile kurulur.
+# Kubeconfig ansible kullanicisinin ~/.kube/config'ine kopyalanir.
+# =============================================================================
+
+# Rancher planner'i init node'u tum roller (etcd, control-plane, worker) kaydolduktan
+# sonra baslatir; bu yuzden RKE2'nin ayaga kalkmasi ilk kez burada beklenir.
+- name: "Phase 5c | RKE2 kubeconfig'in olusmasini bekle ({{ cluster_name }}, max {{ rke2_ready_timeout }}s)"
+  ansible.builtin.wait_for:
+    path: /etc/rancher/rke2/rke2.yaml
+    timeout: "{{ rke2_ready_timeout }}"
+    state: present
+
+- name: "Phase 5c | Tum node'larin Ready olmasini bekle ({{ cluster_name }}, beklenen {{ expected_node_count }})"
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get nodes
+    -o 'jsonpath={range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+  vars:
+    expected_node_count: "{{ groups[cluster_masters_group] | length + groups[cluster_workers_group] | length }}"
+  register: node_ready_states
+  until: >-
+    node_ready_states.rc == 0 and
+    (node_ready_states.stdout_lines | length) == (expected_node_count | int) and
+    (node_ready_states.stdout_lines | reject('equalto', 'True') | list | length) == 0
+  retries: "{{ (rke2_ready_timeout | int / 15) | int }}"
+  delay: 15
+  changed_when: false
+  failed_when: false
+
+- name: "Phase 5c | Kullanici bilgisi"
+  ansible.builtin.set_fact:
+    kube_user: "{{ ansible_user | default(lookup('env', 'USER')) }}"
+
+- name: "Phase 5c | Kullanici home dizini"
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ kube_user }}"
+
+- name: "Phase 5c | Home dizinini kaydet"
+  ansible.builtin.set_fact:
+    kube_home: "{{ getent_passwd[kube_user][4] }}"
+
+# -- kubectl --
+- name: "Phase 5c | kubectl {{ kubectl_version }} indir (sha256 dogrulamali)"
+  ansible.builtin.get_url:
+    url: "https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/{{ docker_apt_arch }}/kubectl"
+    checksum: "sha256:https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/{{ docker_apt_arch }}/kubectl.sha256"
+    dest: "/usr/local/bin/kubectl-{{ kubectl_version }}"
+    mode: '0755'
+
+- name: "Phase 5c | kubectl symlink"
+  ansible.builtin.file:
+    src: "/usr/local/bin/kubectl-{{ kubectl_version }}"
+    dest: /usr/local/bin/kubectl
+    state: link
+    force: true
+
+# -- kubeconfig --
+- name: "Phase 5c | .kube dizinini olustur"
+  ansible.builtin.file:
+    path: "{{ kube_home }}/.kube"
+    state: directory
+    owner: "{{ kube_user }}"
+    group: "{{ kube_user }}"
+    mode: '0700'
+
+- name: "Phase 5c | kubeconfig kopyala"
+  ansible.builtin.copy:
+    src: /etc/rancher/rke2/rke2.yaml
+    dest: "{{ kube_home }}/.kube/config"
+    remote_src: true
+    owner: "{{ kube_user }}"
+    group: "{{ kube_user }}"
+    mode: '0600'
+
+- name: "Phase 5c | kubeconfig server adresini guncelle (127.0.0.1 -> {{ ansible_host }})"
+  ansible.builtin.replace:
+    path: "{{ kube_home }}/.kube/config"
+    regexp: 'https://127\.0\.0\.1:6443'
+    replace: "https://{{ ansible_host }}:6443"
+
+- name: "Phase 5c | PATH ve KUBECONFIG icin profile.d"
+  ansible.builtin.copy:
+    dest: /etc/profile.d/rke2.sh
+    content: |
+      # InfrastructureBuilder - RKE2 araclari
+      export PATH="$PATH:/var/lib/rancher/rke2/bin"
+      if [ "$(id -u)" = "0" ]; then
+        export KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+      elif [ -f "$HOME/.kube/config" ]; then
+        export KUBECONFIG="$HOME/.kube/config"
+      fi
+    mode: '0644'
+
+# -- Helm (pinli tarball) --
+- name: "Phase 5c | Mevcut Helm surumunu kontrol et"
+  ansible.builtin.command: /usr/local/bin/helm version --template '{{ "{{" }}.Version{{ "}}" }}'
+  register: helm_installed
+  changed_when: false
+  failed_when: false
+
+- name: "Phase 5c | Helm {{ helm_version }} indir ve kur"
+  when: helm_installed.rc != 0 or helm_installed.stdout != helm_version
+  block:
+    - name: "Phase 5c | Root'a ait gecici dizin olustur"
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: helm-install.
+      register: helm_tmpdir
+
+    - name: "Phase 5c | Helm tarball indir (sha256 dogrulamali)"
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-{{ helm_version }}-linux-{{ docker_apt_arch }}.tar.gz"
+        checksum: "sha256:https://get.helm.sh/helm-{{ helm_version }}-linux-{{ docker_apt_arch }}.tar.gz.sha256sum"
+        dest: "{{ helm_tmpdir.path }}/helm.tar.gz"
+        mode: '0600'
+        force: true
+
+    - name: "Phase 5c | Helm tarball ac"
+      ansible.builtin.unarchive:
+        src: "{{ helm_tmpdir.path }}/helm.tar.gz"
+        dest: "{{ helm_tmpdir.path }}"
+        remote_src: true
+
+    - name: "Phase 5c | Helm binary'yi yerlestir"
+      ansible.builtin.copy:
+        src: "{{ helm_tmpdir.path }}/linux-{{ docker_apt_arch }}/helm"
+        dest: /usr/local/bin/helm
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0755'
+  always:
+    - name: "Phase 5c | Gecici dizini temizle"
+      ansible.builtin.file:
+        path: "{{ helm_tmpdir.path }}"
+        state: absent
+      when: helm_tmpdir.path is defined
+
+# -- Dogrulama --
+- name: "Phase 5c | Cluster node'larini kontrol et ({{ cluster_name }})"
+  ansible.builtin.command: kubectl get nodes -o wide
+  register: cluster_nodes
+  changed_when: false
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+  retries: 30
+  delay: 20
+  until: cluster_nodes.rc == 0
+
+- name: "Phase 5c | Cluster durumu ({{ cluster_name }})"
+  ansible.builtin.debug:
+    msg: |
+      Cluster: {{ cluster_name }}
+      kubectl: {{ kubectl_version }}  Helm: {{ helm_version }}
+      kubeconfig: {{ kube_home }}/.kube/config
+      {{ cluster_nodes.stdout }}

@@ -1,0 +1,105 @@
+---
+# =============================================================================
+# Phase 6: NFS Server Kurulumu (Dedicated NFS Sunucusu)
+# =============================================================================
+# Cluster sub-dizinleri inventory'den turetilir (ADR-0003, ADR-0005):
+#   her cluster icin <nfs_path>/<cluster_nfs_subpath>
+# nfs_extra_paths ile ek dizinler eklenebilir.
+# =============================================================================
+
+- name: "Phase 6 | Cluster export dizinlerini inventory'den turet"
+  ansible.builtin.set_fact:
+    nfs_cluster_paths: >-
+      {{ nfs_cluster_paths | default([]) + [{
+        'name': item,
+        'subpath': hostvars[groups['cluster_' ~ item ~ '_masters'][0]]['cluster_nfs_subpath'] | default(item)
+      }] }}
+  loop: "{{ infra_clusters }}"
+
+- name: "Phase 6 | Ek export dizinlerini ekle"
+  ansible.builtin.set_fact:
+    nfs_all_paths: "{{ (nfs_cluster_paths | default([])) + (nfs_extra_paths | default([])) }}"
+
+- name: "Phase 6 | NFS server paketlerini kur"
+  ansible.builtin.apt:
+    name: "{{ nfs_server_packages }}"
+    state: present
+    update_cache: true
+
+- name: "Phase 6 | NFS ana export dizinini olustur: {{ nfs_path }}"
+  ansible.builtin.file:
+    path: "{{ nfs_path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: "Phase 6 | Export sub-dizinlerini olustur"
+  ansible.builtin.file:
+    path: "{{ nfs_path }}/{{ item.subpath }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ nfs_all_paths }}"
+  loop_control:
+    label: "{{ nfs_path }}/{{ item.subpath }} ({{ item.name }})"
+
+# rpc.mountd varsayilan olarak rastgele port dinler; showmount ve firewall icin sabitlenir
+- name: "Phase 6 | rpc.mountd portunu sabitle ({{ nfs_mountd_port }})"
+  community.general.ini_file:
+    path: /etc/nfs.conf
+    section: mountd
+    option: port
+    value: "{{ nfs_mountd_port }}"
+    mode: '0644'
+  notify: restart nfs server
+
+- name: "Phase 6 | /etc/exports yapilandir"
+  ansible.builtin.template:
+    src: exports.j2
+    dest: /etc/exports
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: reload nfs exports
+
+- name: "Phase 6 | rpcbind servisini baslat ve etkinlestir"
+  ansible.builtin.systemd:
+    name: rpcbind
+    state: started
+    enabled: true
+
+- name: "Phase 6 | NFS kernel server servisini baslat ve etkinlestir"
+  ansible.builtin.systemd:
+    name: nfs-kernel-server
+    state: started
+    enabled: true
+
+- name: "Phase 6 | Handler'lari calistir (exportfs)"
+  ansible.builtin.meta: flush_handlers
+
+- name: "Phase 6 | Aktif NFS export'larini kontrol et"
+  ansible.builtin.command: exportfs -v
+  register: nfs_exports
+  changed_when: false
+
+- name: "Phase 6 | Export'larin aktif oldugunu dogrula"
+  ansible.builtin.assert:
+    that: "(nfs_path ~ '/' ~ item.subpath) in nfs_exports.stdout"
+    fail_msg: "{{ nfs_path }}/{{ item.subpath }} export edilmemis. exportfs -v ciktisini kontrol edin."
+  loop: "{{ nfs_all_paths }}"
+  loop_control:
+    label: "{{ nfs_path }}/{{ item.subpath }}"
+
+- name: "Phase 6 | NFS Server durumu"
+  ansible.builtin.debug:
+    msg: |
+      NFS Server hazir:
+        Ana dizin: {{ nfs_path }}
+        Izin verilen CIDR: {{ nfs_allowed_cidr }}
+        Export'lar:
+      {% for p in nfs_all_paths %}
+          - {{ nfs_path }}/{{ p.subpath }} ({{ p.name }})
+      {% endfor %}

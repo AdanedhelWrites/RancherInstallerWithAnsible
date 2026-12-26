@@ -1,0 +1,49 @@
+---
+# Yeni API token uretir ve dosyaya yazar. Yalnizca Rancher host'unda calisir.
+# ttl: 0 = Rancher'in izin verdigi en uzun sure (varsayilan 90 gun).
+
+- name: "Rancher API | Admin sifresi ile giris yap"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3-public/localProviders/local?action=login"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    body_format: json
+    body:
+      username: "admin"
+      password: "{{ rancher_admin_password }}"
+      responseType: "token"
+    status_code: 201
+    return_content: true
+  register: rancher_api_login
+  no_log: true
+
+- name: "Rancher API | Yeni token olustur"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/token"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_login.json.token }}"
+    body_format: json
+    body:
+      type: "token"
+      description: "infrastructure-builder-automation"
+      ttl: 0
+    status_code: 201
+    return_content: true
+  register: rancher_api_new_token
+  no_log: true
+
+- name: "Rancher API | Token'i dosyaya yaz"
+  ansible.builtin.copy:
+    content: "{{ rancher_api_new_token.json.token }}\n"
+    dest: "{{ rancher_api_token_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+- name: "Rancher API | Yeni token'i kullan"
+  ansible.builtin.set_fact:
+    rancher_api_token: "{{ rancher_api_new_token.json.token }}"
+  no_log: true

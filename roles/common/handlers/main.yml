@@ -1,10 +1,7 @@
 ---
-- name: recheck swap
-  command: swapon --summary
-  changed_when: false
-
-- name: restart networkmanager
-  systemd:
+- name: Restart networkmanager
+  listen: restart networkmanager
+  ansible.builtin.systemd:
     name: NetworkManager
     state: restarted
   failed_when: false

@@ -1,0 +1,22 @@
+---
+# =============================================================================
+# Phase 5a: Rancher Uzerinden Custom Cluster Olusturma (API) - Tum Cluster'lar
+# =============================================================================
+# Rancher host'unda calisir. target_clusters verilmediyse inventory'den
+# turetilen infra_clusters listesindeki her cluster icin cluster.yml calisir.
+# =============================================================================
+
+- name: "Phase 5a | Rancher API token'ini yukle"
+  ansible.builtin.include_role:
+    name: rancher_api
+
+- name: "Phase 5a | Hedef cluster'lar"
+  ansible.builtin.debug:
+    msg: "Cluster'lar: {{ (target_clusters | default(infra_clusters)) | join(', ') }}"
+
+- name: "Phase 5a | Her cluster icin olustur / dogrula"
+  ansible.builtin.include_tasks: cluster.yml
+  loop: "{{ target_clusters | default(infra_clusters) }}"
+  loop_control:
+    loop_var: _cluster
+    label: "{{ _cluster }}"

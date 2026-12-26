@@ -1,0 +1,47 @@
+---
+# =============================================================================
+# Global Degiskenler - Tum Sunucular
+# =============================================================================
+# group_vars/all/ altindaki tum dosyalar her host icin yuklenir (ADR-0007).
+# =============================================================================
+
+# Zaman
+timezone: "Europe/Istanbul"
+
+# Kernel parametreleri (Kubernetes icin gerekli)
+sysctl_params:
+  net.bridge.bridge-nf-call-iptables: 1
+  net.bridge.bridge-nf-call-ip6tables: 1
+  net.ipv4.ip_forward: 1
+  net.ipv4.conf.all.forwarding: 1
+  fs.inotify.max_user_watches: 524288
+  fs.inotify.max_user_instances: 512
+
+# =============================================================================
+# Cluster Kesfi (ADR-0005)
+# =============================================================================
+# Inventory'deki cluster_<ad>_masters gruplarindan cluster listesi turetilir.
+# site.yml, cluster-add.yml, nfs-server ve rancher-cluster bu listeyi kullanir.
+infra_clusters: >-
+  {{ groups | select('match', '^cluster_.+_masters$')
+     | map('regex_replace', '^cluster_', '')
+     | map('regex_replace', '_masters$', '')
+     | list | sort }}
+
+# Bir node icin ait oldugu cluster'in gruplari (cluster_name group_vars/cluster_<ad>.yml'den gelir)
+cluster_masters_group: "cluster_{{ cluster_name }}_masters"
+cluster_workers_group: "cluster_{{ cluster_name }}_workers"
+cluster_group: "cluster_{{ cluster_name }}"
+
+# "Cluster'in ilk master'inda bir kez calis" kosulu (kubectl, helm, provisioner, ozet)
+is_first_master: "{{ inventory_hostname == groups[cluster_masters_group][0] }}"
+
+# Node'un rolu (node-registration icin)
+is_master_node: "{{ inventory_hostname in groups[cluster_masters_group] }}"
+
+# Preflight: minimum kaynak uyarilari (MB)
+preflight_min_memory_mb:
+  masters: 4096
+  workers: 2048
+  rancher: 3072
+  nfs: 1024

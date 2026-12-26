@@ -2,12 +2,12 @@
 # =============================================================================
 # Phase 2: Docker Kurulumu - Rancher + Master + Worker Sunuculari
 # =============================================================================
-# Docker CE 27.1.0 kurulumu (version pinned, Ubuntu 24.04 noble)
+# Docker CE {{ docker_version }} (version pinned). Paket adi OS surumunden
+# turetilir: {{ docker_apt_version }}
 # =============================================================================
 
-# -- Eski Docker paketlerini kaldir --
 - name: "Phase 2 | Eski/catisan Docker paketlerini kaldir"
-  apt:
+  ansible.builtin.apt:
     name:
       - docker.io
       - docker-compose
@@ -17,47 +17,53 @@
       - containerd
       - runc
     state: absent
-    purge: yes
+    purge: true
   failed_when: false
 
 # -- Docker GPG Key --
 - name: "Phase 2 | Docker GPG anahtar dizinini olustur"
-  file:
+  ansible.builtin.file:
     path: /etc/apt/keyrings
     state: directory
     mode: '0755'
 
 - name: "Phase 2 | Docker GPG anahtarini indir"
-  get_url:
+  ansible.builtin.get_url:
     url: https://download.docker.com/linux/ubuntu/gpg
     dest: /etc/apt/keyrings/docker.asc
     mode: '0644'
-    force: no
+    force: false
 
 # -- Docker APT Repository --
 - name: "Phase 2 | Docker APT deposunu ekle"
-  copy:
+  ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/docker.list
-    content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ubuntu_codename }} stable"
+    content: >-
+      deb [arch={{ docker_apt_arch }} signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
     mode: '0644'
+  register: docker_repo
 
 - name: "Phase 2 | APT cache guncelle"
-  apt:
-    update_cache: yes
+  ansible.builtin.apt:
+    update_cache: true
+  when: docker_repo.changed
 
 # -- Docker Kurulumu --
 - name: "Phase 2 | Docker CE {{ docker_version }} kur"
-  apt:
+  ansible.builtin.apt:
     name:
-      - "docker-ce={{ docker_version }}"
-      - "docker-ce-cli={{ docker_cli_version }}"
+      - "docker-ce={{ docker_apt_version }}"
+      - "docker-ce-cli={{ docker_apt_version }}"
       - "{{ containerd_package }}"
     state: present
-    allow_downgrade: yes
+    allow_downgrade: true
+    allow_change_held_packages: true
+    update_cache: true
 
 # -- Version Pinning --
 - name: "Phase 2 | Docker versiyonunu sabitle (auto-upgrade engelle)"
-  dpkg_selections:
+  ansible.builtin.dpkg_selections:
     name: "{{ item }}"
     selection: hold
   loop:
@@ -66,18 +72,25 @@
 
 # -- Docker Servisini Baslat --
 - name: "Phase 2 | Docker servisini baslat ve etkinlestir"
-  systemd:
+  ansible.builtin.systemd:
     name: docker
     state: started
-    enabled: yes
-    daemon_reload: yes
+    enabled: true
+    daemon_reload: true
+
+- name: "Phase 2 | Ansible kullanicisini docker grubuna ekle"
+  ansible.builtin.user:
+    name: "{{ ansible_user | default(lookup('env', 'USER')) }}"
+    groups: docker
+    append: true
+  when: (ansible_user | default(lookup('env', 'USER'))) not in ['', 'root']
 
 # -- Dogrulama --
 - name: "Phase 2 | Docker versiyonunu dogrula"
-  command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
+  ansible.builtin.command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
   register: docker_version_check
   changed_when: false
 
 - name: "Phase 2 | Docker versiyon bilgisi"
-  debug:
-    msg: "Docker {{ docker_version_check.stdout }} basariyla kuruldu"
+  ansible.builtin.debug:
+    msg: "Docker {{ docker_version_check.stdout }} basariyla kuruldu ({{ inventory_hostname }})"

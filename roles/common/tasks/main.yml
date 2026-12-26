@@ -2,16 +2,16 @@
 # =============================================================================
 # Phase 1: OS Hazirlik - Tum Sunucular
 # =============================================================================
-# Swap kapatma, kernel parametreleri, NTP, gerekli paketler
+# Swap kapatma, kernel parametreleri, NTP, gerekli paketler, /etc/hosts
 # =============================================================================
 
 - name: "Phase 1 | Sistem paketlerini guncelle"
-  apt:
-    update_cache: yes
+  ansible.builtin.apt:
+    update_cache: true
     cache_valid_time: 3600
 
 - name: "Phase 1 | Gerekli temel paketleri kur"
-  apt:
+  ansible.builtin.apt:
     name:
       - ca-certificates
       - curl
@@ -21,25 +21,31 @@
       - jq
       - wget
       - unzip
+      - tar
       - net-tools
       - chrony
     state: present
 
 # -- Swap Kapatma --
-- name: "Phase 1 | Swap'i kapat"
-  command: swapoff -a
+- name: "Phase 1 | Aktif swap kontrolu"
+  ansible.builtin.command: swapon --noheadings --show=NAME
+  register: swap_active
   changed_when: false
 
+- name: "Phase 1 | Swap'i kapat"
+  ansible.builtin.command: swapoff -a
+  when: swap_active.stdout | length > 0
+  changed_when: true
+
 - name: "Phase 1 | Swap'i fstab'dan kaldir"
-  lineinfile:
+  ansible.builtin.lineinfile:
     path: /etc/fstab
     regexp: '^\s*[^#].*\sswap\s'
     state: absent
-  notify: recheck swap
 
 # -- Kernel Modulleri --
 - name: "Phase 1 | Gerekli kernel modullerini yukle"
-  modprobe:
+  community.general.modprobe:
     name: "{{ item }}"
     state: present
   loop:
@@ -47,7 +53,7 @@
     - br_netfilter
 
 - name: "Phase 1 | Kernel modullerini kalici yap"
-  copy:
+  ansible.builtin.copy:
     dest: /etc/modules-load.d/kubernetes.conf
     content: |
       overlay
@@ -56,64 +62,58 @@
 
 # -- Sysctl Parametreleri --
 - name: "Phase 1 | Kubernetes icin sysctl parametrelerini ayarla"
-  sysctl:
+  ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"
     sysctl_file: /etc/sysctl.d/99-kubernetes.conf
-    reload: yes
+    reload: true
     state: present
   loop: "{{ sysctl_params | dict2items }}"
 
 # -- Zaman Senkronizasyonu --
 - name: "Phase 1 | Chrony servisini baslat ve etkinlestir"
-  systemd:
+  ansible.builtin.systemd:
     name: chrony
     state: started
-    enabled: yes
+    enabled: true
 
 - name: "Phase 1 | Timezone ayarla"
-  timezone:
+  community.general.timezone:
     name: "{{ timezone }}"
 
 # -- NetworkManager CNI Exclude --
-- name: "Phase 1 | NetworkManager durumunu kontrol et"
-  command: systemctl is-active NetworkManager
-  register: nm_status
-  failed_when: false
-  changed_when: false
+- name: "Phase 1 | Servis durumlarini topla"
+  ansible.builtin.service_facts:
 
 - name: "Phase 1 | NetworkManager CNI arayuzlerini haric tut"
-  copy:
+  ansible.builtin.copy:
     dest: /etc/NetworkManager/conf.d/rke2-canal.conf
     content: |
       [keyfile]
       unmanaged-devices=interface-name:cali*;interface-name:flannel*;interface-name:vxlan*
     mode: '0644'
-  when: nm_status.rc == 0
+  when: (ansible_facts.services['NetworkManager.service'].state | default('')) == 'running'
   notify: restart networkmanager
 
 # -- /etc/hosts guncellemesi --
 - name: "Phase 1 | NFS server'i /etc/hosts'a ekle"
-  lineinfile:
+  ansible.builtin.lineinfile:
     path: /etc/hosts
-    regexp: '.*nfs-server$'
-    line: "{{ hostvars[groups['nfs'][0]]['ansible_host'] }} nfs-server"
+    regexp: '.*\snfs-server$'
+    line: "{{ nfs_server_ip }} nfs-server"
     state: present
-  when: groups['nfs'] is defined and groups['nfs'] | length > 0
 
 - name: "Phase 1 | Rancher server'i /etc/hosts'a ekle"
-  lineinfile:
+  ansible.builtin.lineinfile:
     path: /etc/hosts
-    regexp: '.*rancher-server$'
-    line: "{{ hostvars[groups['rancher'][0]]['ansible_host'] }} rancher-server"
+    regexp: '.*\srancher-server$'
+    line: "{{ rancher_ip }} rancher-server"
     state: present
-  when: groups['rancher'] is defined and groups['rancher'] | length > 0
 
-- name: "Phase 1 | Tum node'lari /etc/hosts'a ekle"
-  lineinfile:
+- name: "Phase 1 | Tum K8s node'larini /etc/hosts'a ekle"
+  ansible.builtin.lineinfile:
     path: /etc/hosts
-    regexp: ".*{{ hostvars[item]['node_name'] | default(item) }}$"
+    regexp: ".*\\s{{ hostvars[item]['node_name'] | default(item) }}$"
     line: "{{ hostvars[item]['ansible_host'] }} {{ hostvars[item]['node_name'] | default(item) }}"
     state: present
   loop: "{{ groups['k8s_nodes'] | default([]) }}"
-  when: groups['k8s_nodes'] is defined

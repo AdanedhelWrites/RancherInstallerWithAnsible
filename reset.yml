@@ -1,0 +1,169 @@
+---
+# =============================================================================
+#  InfrastructureBuilder - Ortami Sifirlama (DIKKAT: Veri siler)
+# =============================================================================
+#  Tek cluster:  Yalnizca o cluster'in node'lari ve Rancher'daki kaydi silinir.
+#                Rancher container'i ve diger cluster'lar calismaya devam eder.
+#  Tam sifirlama (reset_clusters verilmezse): tum node'lar + Rancher container'i.
+#  Rancher verisi ve NFS verisi yalnizca ayrica istenirse silinir.
+#
+#  Kullanim:
+#    ansible-playbook reset.yml -e confirm_reset=yes -e reset_clusters=staging
+#    ansible-playbook reset.yml -e confirm_reset=yes
+#    ansible-playbook reset.yml -e confirm_reset=yes -e reset_rancher_data=true
+#    ... -e reset_nfs_data=true   (secilen cluster'larin NFS verisini de siler)
+#
+#  --limit KULLANILMAZ; kapsam reset_clusters ile secilir.
+# =============================================================================
+
+- name: "RESET | K8s node'larini temizle"
+  hosts: k8s_nodes
+  become: true
+  vars: &reset_vars
+    reset_cluster_list: "{{ (reset_clusters | split(',') | map('trim') | list) if reset_clusters is defined else infra_clusters }}"
+  pre_tasks:
+    - name: "RESET | Guvenlik kontrolu"
+      ansible.builtin.import_tasks: tasks/reset-guard.yml
+      tags: [always]
+
+    - name: "RESET | Secilmeyen cluster'in node'larina dokunma"
+      ansible.builtin.meta: end_host
+      when: cluster_name not in reset_cluster_list
+  tasks:
+    - name: "RESET | Uninstall script'lerini bul"
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/local/bin/rancher-system-agent-uninstall.sh
+        - /usr/local/bin/rke2-uninstall.sh
+        - /opt/rke2/bin/rke2-uninstall.sh
+      register: uninstall_scripts
+
+    - name: "RESET | rancher-system-agent ve RKE2'yi kaldir"
+      ansible.builtin.command: "{{ item.item }}"
+      loop: "{{ uninstall_scripts.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
+      changed_when: true
+      failed_when: false
+
+    - name: "RESET | Kalan dizinleri sil"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/rancher
+        - /var/lib/rancher
+        - /var/lib/kubelet
+        - /etc/cni
+        - /opt/cni
+        - /var/lib/cni
+        - /run/flannel
+        - /run/calico
+        - /usr/local/bin/kubectl
+        - /etc/profile.d/rke2.sh
+
+    - name: "RESET | Node temizlendi"
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} ({{ cluster_name }}) temizlendi."
+
+- name: "RESET | Rancher'i temizle"
+  hosts: rancher
+  become: true
+  vars: *reset_vars
+  pre_tasks:
+    - name: "RESET | Guvenlik kontrolu"
+      ansible.builtin.import_tasks: tasks/reset-guard.yml
+      tags: [always]
+  tasks:
+    # Cluster kaydi Rancher'da kalirsa sifirlanmis node'lar sonraki kurulumda
+    # init makinesi olmayan eski cluster'a kaydolup takilir; bu yuzden silinir.
+    - name: "RESET | Rancher'daki cluster kayitlarini sil"
+      when: not (reset_rancher_data | default(false) | bool)
+      block:
+        - name: "RESET | Rancher API token'ini yukle"
+          ansible.builtin.include_role:
+            name: rancher_api
+
+        - name: "RESET | Cluster'lari sil: {{ reset_cluster_list | join(', ') }}"
+          ansible.builtin.uri:
+            url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ item }}"
+            method: DELETE
+            ca_path: "{{ rancher_ca_file }}"
+            headers:
+              Authorization: "Bearer {{ rancher_api_token }}"
+            status_code: [200, 204, 404]
+          loop: "{{ reset_cluster_list }}"
+          changed_when: true
+
+        - name: "RESET | Cluster'larin silinmesini bekle"
+          ansible.builtin.uri:
+            url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ item }}"
+            method: GET
+            ca_path: "{{ rancher_ca_file }}"
+            headers:
+              Authorization: "Bearer {{ rancher_api_token }}"
+            status_code: [200, 404]
+          loop: "{{ reset_cluster_list }}"
+          register: reset_cluster_gone
+          until: reset_cluster_gone.status == 404
+          retries: 30
+          delay: 10
+      rescue:
+        - name: "RESET | Cluster kaydi silinemedi"
+          ansible.builtin.fail:
+            msg: >-
+              Rancher'daki cluster kaydi silinemedi; Rancher container'ina dokunulmadi.
+              Rancher'i kontrol edip tekrar calistirin. Her seyi silmek icin:
+              -e confirm_reset=yes -e reset_rancher_data=true
+
+    - name: "RESET | Rancher container'ini ve verisini sil (yalnizca tam sifirlama)"
+      when: reset_clusters is not defined
+      block:
+        - name: "RESET | Rancher container'ini sil"
+          ansible.builtin.command: "docker rm -f {{ rancher_container_name }}"
+          register: rancher_rm
+          changed_when: rancher_rm.rc == 0
+          failed_when: false
+
+        - name: "RESET | API token dosyasini sil"
+          ansible.builtin.file:
+            path: "{{ rancher_api_token_file }}"
+            state: absent
+
+        - name: "RESET | Rancher verisini sil ({{ rancher_data_dir }})"
+          ansible.builtin.file:
+            path: "{{ rancher_data_dir }}"
+            state: absent
+          when: reset_rancher_data | default(false) | bool
+
+    - name: "RESET | Rancher durumu"
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Rancher calismaya devam ediyor; silinen cluster: ' ~ (reset_cluster_list | join(', '))
+             if reset_clusters is defined
+             else 'Rancher container silindi, veri dizini de silindi.' if reset_rancher_data | default(false) | bool
+             else 'Rancher container silindi, veri korundu (' ~ rancher_data_dir ~ ').' }}
+
+- name: "RESET | NFS verisini temizle (opsiyonel)"
+  hosts: nfs
+  become: true
+  vars: *reset_vars
+  pre_tasks:
+    - name: "RESET | Guvenlik kontrolu"
+      ansible.builtin.import_tasks: tasks/reset-guard.yml
+      tags: [always]
+  tasks:
+    - name: "RESET | Cluster sub-dizinlerini sil"
+      ansible.builtin.file:
+        path: "{{ nfs_path }}/{{ hostvars[groups['cluster_' ~ item ~ '_masters'][0]]['cluster_nfs_subpath'] | default(item) }}"
+        state: absent
+      loop: "{{ reset_cluster_list }}"
+      when: reset_nfs_data | default(false) | bool
+
+    - name: "RESET | NFS durumu"
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'NFS verisi silindi: ' ~ (reset_cluster_list | join(', ')) if reset_nfs_data | default(false) | bool
+             else 'NFS verisi korundu; silmek icin -e reset_nfs_data=true' }}

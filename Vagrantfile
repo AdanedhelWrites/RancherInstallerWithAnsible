@@ -2,131 +2,118 @@
 # vi: set ft=ruby :
 
 # =============================================================================
-# InfrastructureBuilder - Local Test Ortami
+# InfrastructureBuilder - Local Test Ortami (Hyper-V)  [ADR-0006]
 # =============================================================================
-# Vagrant + VirtualBox ile 4 adet Ubuntu 24.04 VM olusturur.
-# Gercek sunucu yokken Ansible pipeline'ini test etmek icindir.
+# Vagrant + Hyper-V ile 4 adet Ubuntu 22.04 VM olusturur.
+# (Hyper-V icin resmi Ubuntu 24.04 box'u yok; Docker paketi OS'ten turetildigi
+#  icin 22.04 sorunsuz calisir.)
 #
-# Ag: 192.168.56.0/24 (VirtualBox host-only)
-#   rancher  - 192.168.56.10  (Rancher + Ansible kontrol makinesi)
-#   nfs      - 192.168.56.11  (NFS server)
-#   master1  - 192.168.56.21  (RKE2 master: etcd + control plane)
-#   worker1  - 192.168.56.31  (RKE2 worker)
+# Ag: Hyper-V "Default Switch" (DHCP). IP'ler host tarafinda okunur:
+#   scripts/local-test.ps1  ->  tum akisi tek komutla kosar
 #
-# Toplam kaynak: 16 GB RAM, 9 CPU (32 GB makinede rahat calisir)
+# Elle kullanim (Administrator PowerShell):
+#   vagrant up --provider hyperv
+#   vagrant ssh rancher -c "hostname -I"
+#   vagrant halt / vagrant destroy -f
 #
-# Kullanim:
-#   vagrant up                  # Tum VM'leri olustur (~10-15 dk)
-#   vagrant ssh rancher         # Rancher VM'e baglan
-#   vagrant destroy -f          # Tum VM'leri sil
-#   vagrant halt                # Tum VM'leri durdur (silmeden)
-#   vagrant up --provision      # VM'leri tekrar provisioning ile baslat
+# Toplam kaynak: 16 GB RAM, 9 vCPU
 # =============================================================================
 
-VAGRANT_BOX = "bento/ubuntu-24.04"
+VAGRANT_BOX = "generic/ubuntu2204"
+HYPERV_SWITCH = ENV.fetch("INFRA_HYPERV_SWITCH", "Default Switch")
 
-# VM tanimlari: name, ip, cpus, memory (MB), rancher mi?
+# Bellek profili: INFRA_VM_PROFILE=small -> Hyper-V dinamik bellek, baslangic ~8 GB,
+# ust sinir ~11 GB (varsayilan full: sabit ~16 GB)
+SMALL = ENV.fetch("INFRA_VM_PROFILE", "full") == "small"
+
+# VM tanimlari (memory = baslangic, maxmemory = ust sinir)
 NODES = [
-  { name: "rancher", ip: "192.168.56.10", cpus: 2, memory: 4096, is_rancher: true  },
-  { name: "nfs",     ip: "192.168.56.11", cpus: 1, memory: 2048, is_rancher: false },
-  { name: "master1", ip: "192.168.56.21", cpus: 4, memory: 6144, is_rancher: false },
-  { name: "worker1", ip: "192.168.56.31", cpus: 2, memory: 4096, is_rancher: false },
+  { name: "rancher", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3072 : 4096, is_rancher: true  },
+  { name: "nfs",     cpus: 1, memory: SMALL ? 768  : 2048, maxmemory: SMALL ? 1024 : 2048, is_rancher: false },
+  { name: "master1", cpus: 4, memory: SMALL ? 3072 : 6144, maxmemory: SMALL ? 4096 : 6144, is_rancher: false },
+  { name: "worker1", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3072 : 4096, is_rancher: false },
 ]
 
-# Tum node'larin /etc/hosts icin listesi
-HOSTS_ENTRIES = NODES.map { |n| "#{n[:ip]}  #{n[:name]}" }.join("\n")
-
 Vagrant.configure("2") do |config|
-
   config.vm.box = VAGRANT_BOX
   config.vm.box_check_update = false
 
-  # Varsayilan synced folder'i kapat (sadece rancher'da acilacak)
+  # SMB synced folder Hyper-V'de sorunlu; proje local-test.ps1 ile yuklenir
   config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  # Hyper-V: switch secimini sabitle (interaktif soru sormasin)
+  config.vm.network "public_network", bridge: HYPERV_SWITCH
 
   NODES.each do |node|
     config.vm.define node[:name] do |vm_config|
       vm_config.vm.hostname = node[:name]
-      vm_config.vm.network "private_network", ip: node[:ip]
 
-      # VirtualBox ayarlari
-      vm_config.vm.provider "virtualbox" do |vb|
-        vb.name   = "infra-#{node[:name]}"
-        vb.cpus   = node[:cpus]
-        vb.memory = node[:memory]
-
-        # DNS cozumlemesi ve performans
-        vb.customize ["modifyvm", :id, "--natdnshostresolver1", "on"]
-        vb.customize ["modifyvm", :id, "--ioapic", "on"]
-      end
-
-      # Rancher VM'e proje dosyalarini sync et
-      if node[:is_rancher]
-        vm_config.vm.synced_folder ".", "/home/vagrant/infrastructure",
-          owner: "vagrant", group: "vagrant"
+      vm_config.vm.provider "hyperv" do |hv|
+        hv.vmname       = "infra-#{node[:name]}"
+        hv.cpus         = node[:cpus]
+        hv.memory       = node[:memory]
+        hv.maxmemory    = node[:maxmemory]
+        hv.linked_clone = true
       end
 
       # --- Tum VM'ler icin ortak provisioning ---
       vm_config.vm.provision "shell", inline: <<-SHELL
+        #!/bin/bash
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
 
-        # /etc/hosts guncelle
-        cat >> /etc/hosts <<EOF
-
-# InfrastructureBuilder - Vagrant test ortami
-#{HOSTS_ENTRIES}
-EOF
-
-        # Temel paketler
         apt-get update -qq
-        apt-get install -y -qq curl wget git software-properties-common \
-          apt-transport-https ca-certificates gnupg lsb-release > /dev/null
+        apt-get install -y -qq curl wget git unzip software-properties-common \
+          apt-transport-https ca-certificates gnupg lsb-release python3 > /dev/null
 
-        # SSH konfigurasyonu (host key checking kapat - test ortami)
+        # Test ortami: host key kontrolu kapali
+        mkdir -p /home/vagrant/.ssh
         cat > /home/vagrant/.ssh/config <<SSHCONF
-Host 192.168.56.* rancher nfs master1 worker1
+Host *
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
 SSHCONF
-        chown vagrant:vagrant /home/vagrant/.ssh/config
+        chown -R vagrant:vagrant /home/vagrant/.ssh
+        chmod 700 /home/vagrant/.ssh
         chmod 600 /home/vagrant/.ssh/config
 
-        echo "[OK] #{node[:name]} (#{node[:ip]}) temel provisioning tamamlandi"
+        echo "[OK] #{node[:name]} temel provisioning tamamlandi ($(hostname -I | awk '{print $1}'))"
       SHELL
 
-      # --- Rancher VM'e ozel provisioning ---
+      # --- Rancher VM (Ansible kontrol makinesi) ---
       if node[:is_rancher]
         vm_config.vm.provision "shell", inline: <<-RANCHER
+          #!/bin/bash
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
 
-          # Ansible kur
-          apt-get install -y -qq ansible sshpass > /dev/null
-          echo "[OK] Ansible kuruldu: $(ansible --version | head -1)"
-
-          # Docker kur (Rancher container icin)
-          if ! command -v docker &>/dev/null; then
-            curl -fsSL https://get.docker.com | sh > /dev/null 2>&1
-            usermod -aG docker vagrant
+          # Ansible (resmi PPA) + sshpass
+          if ! command -v ansible >/dev/null 2>&1; then
+            add-apt-repository -y ppa:ansible/ansible > /dev/null
+            apt-get update -qq
+            apt-get install -y -qq ansible sshpass jq > /dev/null
           fi
-          echo "[OK] Docker kuruldu: $(docker --version)"
+          echo "[OK] $(ansible --version | head -1)"
 
-          # Ansible icin SSH key olustur
+          # Ansible icin SSH key
           if [ ! -f /home/vagrant/.ssh/cluster_key ]; then
             su - vagrant -c 'ssh-keygen -t ed25519 -f ~/.ssh/cluster_key -N "" -q -C "ansible@rancher"'
           fi
 
+          cat > /usr/local/bin/show-ips <<'IPSCRIPT'
+#!/bin/bash
+echo "Bu VM ($(hostname)): $(hostname -I | awk '{print $1}')"
+echo "Diger VM'ler icin host'ta: vagrant ssh <vm> -c 'hostname -I'"
+IPSCRIPT
+          chmod +x /usr/local/bin/show-ips
+
           echo ""
           echo "========================================================"
-          echo "  Rancher VM hazir!"
+          echo "  Rancher VM hazir (Hyper-V)  IP: $(hostname -I | awk '{print $1}')"
           echo ""
-          echo "  Proje dosyalari: /home/vagrant/infrastructure"
-          echo ""
-          echo "  Sonraki adimlar:"
-          echo "    1. vagrant ssh rancher"
-          echo "    2. bash ~/infrastructure/scripts/setup-local-test.sh"
+          echo "  Tum akis icin host'ta:  .\\scripts\\local-test.ps1"
+          echo "  Elle:  vagrant ssh rancher ; bash ~/infrastructure/scripts/setup-local-test.sh --help"
           echo "========================================================"
         RANCHER
       end

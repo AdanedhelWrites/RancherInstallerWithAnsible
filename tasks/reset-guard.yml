@@ -1,0 +1,19 @@
+---
+# reset.yml'nin her play'inde calisan guvenlik kontrolu. localhost play'ine
+# konmaz: --limit verildiginde o play atlanir ve kontrol hic calismazdi.
+
+- name: "RESET | Onay ve kapsam kontrolu"
+  ansible.builtin.assert:
+    that:
+      - (confirm_reset | default('no')) == 'yes'
+      - ansible_limit is not defined
+      - reset_cluster_list | length > 0
+      - reset_cluster_list | difference(infra_clusters) | length == 0
+      - not (reset_clusters is defined and reset_rancher_data | default(false) | bool)
+    fail_msg: |
+      Reset baslatilmadi. Kurallar:
+        - Onay sart:                 -e confirm_reset=yes
+        - --limit kullanilmaz. Tek cluster icin: -e reset_clusters=staging
+        - Gecerli cluster'lar:       {{ infra_clusters | join(', ') }}
+        - reset_rancher_data tum cluster'lari etkiler; reset_clusters ile birlikte verilemez.
+    quiet: true

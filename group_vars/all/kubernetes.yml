@@ -1,0 +1,46 @@
+---
+# =============================================================================
+# Kubernetes / RKE2 Degiskenleri (Tum cluster'lar icin varsayilan)
+# =============================================================================
+# Cluster bazinda override icin group_vars/cluster_<ad>.yml icinde ayni
+# degiskeni tanimlayin (ornek: staging'de daha yeni kubernetes_version).
+# =============================================================================
+
+# Rancher v2.16.0'in destekledigi RKE2 surumleri: v1.37.2 (default), v1.36.6, v1.35.10
+# Guncel liste: https://github.com/rancher/rancher/releases/tag/v2.16.0
+kubernetes_version: "v1.36.6+rke2r2"
+
+# CNI - Canal secildi (ADR-0002). Secenekler: canal, calico, cilium, flannel
+cni_plugin: "canal"
+
+# RKE2 varsayilan pod/service CIDR'lari (firewall kurallari icin)
+k8s_pod_cidr: "10.42.0.0/16"
+k8s_service_cidr: "10.43.0.0/16"
+
+# etcd ayarlari
+etcd_snapshot_enabled: true
+etcd_snapshot_schedule_cron: "0 */5 * * *"
+etcd_snapshot_retention: 5
+
+# Upgrade stratejisi
+upgrade_control_plane_concurrency: "1"
+upgrade_worker_concurrency: "1"
+upgrade_control_plane_drain: false
+upgrade_worker_drain: false
+upgrade_drain_timeout: 120
+
+# System Services (RKE2'de hepsi default enabled)
+# Disable etmek icin: ["rke2-coredns", "rke2-ingress-nginx", "rke2-metrics-server"]
+rke2_disable_services: []
+
+node_label_key: "cattle.io/os"
+node_label_value: "linux"
+
+# kubectl surumu kubernetes_version'dan turetilir (v1.36.6+rke2r2 -> v1.36.6)
+kubectl_version: "{{ kubernetes_version | regex_replace('\\+.*$', '') }}"
+
+# Helm surumu (pinli; get.helm.sh'ten tarball)
+helm_version: "v3.22.2"
+
+# Cluster'in ilk master'inda rke2.yaml icin bekleme (saniye)
+rke2_ready_timeout: 900

@@ -1,0 +1,82 @@
+---
+# =============================================================================
+# rancher_api: Rancher API erisimini hazirla (ADR-0004)
+# =============================================================================
+# Rancher host'undaki CA ve token dosyalarini okur, calisan host icin su
+# fact'leri set eder:
+#   rancher_api_token, rancher_ca_pem
+#
+# Rancher token omrunu sinirlar (auth-token-max-ttl-minutes, varsayilan 90 gun).
+# Token yoksa veya suresi dolduysa Rancher host'unda otomatik yenilenir; diger
+# host'lar (node_registration) yenileme yapmaz, once Phase 5a calismalidir.
+# =============================================================================
+
+- name: "Rancher API | CA dosyasini kontrol et"
+  ansible.builtin.stat:
+    path: "{{ rancher_ca_file }}"
+  delegate_to: "{{ groups['rancher'][0] }}"
+  register: rancher_ca_stat
+
+- name: "Rancher API | CA dosyasi yoksa dur"
+  ansible.builtin.fail:
+    msg: >-
+      Rancher CA dosyasi bulunamadi: {{ rancher_ca_file }} (rancher host).
+      Once Phase 4'u calistirin: ansible-playbook site.yml --tags phase4
+  when: not rancher_ca_stat.stat.exists
+
+- name: "Rancher API | CA dosyasini oku"
+  ansible.builtin.slurp:
+    src: "{{ rancher_ca_file }}"
+  delegate_to: "{{ groups['rancher'][0] }}"
+  register: rancher_ca_raw
+
+- name: "Rancher API | Token dosyasini kontrol et"
+  ansible.builtin.stat:
+    path: "{{ rancher_api_token_file }}"
+  delegate_to: "{{ groups['rancher'][0] }}"
+  register: rancher_api_token_stat
+
+- name: "Rancher API | Token dosyasini oku"
+  ansible.builtin.slurp:
+    src: "{{ rancher_api_token_file }}"
+  delegate_to: "{{ groups['rancher'][0] }}"
+  register: rancher_api_token_raw
+  when: rancher_api_token_stat.stat.exists
+  no_log: true
+
+- name: "Rancher API | CA ve token fact'lerini set et"
+  ansible.builtin.set_fact:
+    rancher_ca_pem: "{{ rancher_ca_raw.content | b64decode | trim }}"
+    rancher_api_token: "{{ (rancher_api_token_raw.content | default('')) | b64decode | trim }}"
+  no_log: true
+
+- name: "Rancher API | Token'i dogrula"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/users?me=true"
+    method: GET
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    status_code: [200, 401]
+  delegate_to: "{{ groups['rancher'][0] }}"
+  register: rancher_api_token_check
+  retries: 5
+  delay: 5
+  until: rancher_api_token_check.status in [200, 401]
+  when: rancher_api_token | length > 0
+  no_log: true
+
+- name: "Rancher API | Token yok veya suresi dolmus: yenile"
+  ansible.builtin.include_tasks: renew.yml
+  when:
+    - (rancher_api_token_check.status | default(401)) != 200
+    - inventory_hostname == groups['rancher'][0]
+
+- name: "Rancher API | Token gecersiz"
+  ansible.builtin.fail:
+    msg: >-
+      Rancher API token'i yok veya suresi dolmus. Yenilemek icin:
+      ansible-playbook site.yml --tags phase5a --ask-vault-pass
+  when:
+    - (rancher_api_token_check.status | default(401)) != 200
+    - inventory_hostname != groups['rancher'][0]

@@ -1,0 +1,108 @@
+---
+# =============================================================================
+# Phase 0: Preflight Kontrolleri - Tum Sunucular
+# =============================================================================
+# Kuruluma baslamadan once ortam ve inventory tutarliligini dogrular.
+# Hata varsa kurulum daha ilk phase'de, net bir mesajla durur.
+# =============================================================================
+
+- name: "Phase 0 | Isletim sistemi kontrolu"
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == "Ubuntu"
+      - ansible_distribution_version is version('22.04', '>=')
+      - ansible_architecture in ['x86_64', 'aarch64', 'arm64']
+    fail_msg: >-
+      Desteklenmeyen OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+      ({{ ansible_architecture }}). Ubuntu 22.04 veya 24.04 gerekir.
+    success_msg: "OS: {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_architecture }})"
+
+- name: "Phase 0 | Sudo yetkisi kontrolu"
+  ansible.builtin.command: id -u
+  register: preflight_uid
+  changed_when: false
+  failed_when: preflight_uid.stdout != "0"
+
+- name: "Phase 0 | Inventory: rancher grubu tek host icermeli"
+  ansible.builtin.assert:
+    that:
+      - groups['rancher'] is defined
+      - groups['rancher'] | length == 1
+      - groups['nfs'] is defined
+      - groups['nfs'] | length == 1
+    fail_msg: "inventory.ini'de [rancher] ve [nfs] gruplari tam olarak 1 host icermelidir."
+  run_once: true
+
+- name: "Phase 0 | Inventory: rancher_public_ip tanimli olmali"
+  ansible.builtin.assert:
+    that:
+      - hostvars[groups['rancher'][0]]['rancher_public_ip'] is defined
+      - hostvars[groups['rancher'][0]]['rancher_public_ip'] | length > 0
+    fail_msg: >-
+      Rancher host'una inventory'de rancher_public_ip=<IP> verilmelidir
+      (ornek: rancher1 ansible_host=127.0.0.1 ansible_connection=local rancher_public_ip=10.0.0.10).
+  run_once: true
+
+- name: "Phase 0 | Inventory: en az bir cluster tanimli olmali"
+  ansible.builtin.assert:
+    that:
+      - infra_clusters | length > 0
+    fail_msg: "inventory.ini'de cluster_<ad>_masters formatinda en az bir grup olmali."
+    success_msg: "Bulunan cluster'lar: {{ infra_clusters | join(', ') }}"
+  run_once: true
+
+- name: "Phase 0 | Inventory: her cluster icin master/worker grubu ve group_vars dosyasi"
+  ansible.builtin.assert:
+    that:
+      - groups['cluster_' ~ item ~ '_masters'] | default([]) | length > 0
+      - groups['cluster_' ~ item ~ '_workers'] | default([]) | length > 0
+      - groups['cluster_' ~ item] | default([]) | length > 0
+      - hostvars[groups['cluster_' ~ item ~ '_masters'][0]]['cluster_name'] | default('') == item
+    fail_msg: >-
+      Cluster '{{ item }}' icin inventory'de cluster_{{ item }}_masters, cluster_{{ item }}_workers,
+      cluster_{{ item }} (children) gruplari ve group_vars/cluster_{{ item }}.yml (cluster_name: "{{ item }}")
+      bulunmalidir.
+  loop: "{{ infra_clusters }}"
+  run_once: true
+
+- name: "Phase 0 | Inventory: master'lar masters, worker'lar workers grubunda olmali"
+  ansible.builtin.assert:
+    that:
+      - groups['cluster_' ~ item ~ '_masters'] | difference(groups['masters'] | default([])) | length == 0
+      - groups['cluster_' ~ item ~ '_workers'] | difference(groups['workers'] | default([])) | length == 0
+    fail_msg: >-
+      cluster_{{ item }}_masters [masters:children], cluster_{{ item }}_workers [workers:children]
+      altina eklenmelidir.
+  loop: "{{ infra_clusters }}"
+  run_once: true
+
+- name: "Phase 0 | Sifre kontrolu"
+  ansible.builtin.assert:
+    that:
+      - vault_rancher_admin_password | default('') | length >= 12
+      - vault_rancher_bootstrap_password | default('') | length >= 12
+    fail_msg: >-
+      Rancher sifreleri tanimli degil veya 12 karakterden kisa.
+      ansible-vault create group_vars/all/vault.yml ile vault_rancher_bootstrap_password ve
+      vault_rancher_admin_password tanimlayin.
+    quiet: true
+  run_once: true
+
+- name: "Phase 0 | Bellek kontrolu (uyari)"
+  ansible.builtin.debug:
+    msg: >-
+      UYARI: {{ inventory_hostname }} {{ ansible_memtotal_mb }} MB RAM ile onerilen
+      {{ preflight_required_mb }} MB altinda.
+  vars:
+    preflight_required_mb: >-
+      {{ preflight_min_memory_mb['masters'] if inventory_hostname in groups['masters'] | default([])
+         else preflight_min_memory_mb['workers'] if inventory_hostname in groups['workers'] | default([])
+         else preflight_min_memory_mb['rancher'] if inventory_hostname in groups['rancher']
+         else preflight_min_memory_mb['nfs'] }}
+  when: ansible_memtotal_mb < preflight_required_mb | int
+
+- name: "Phase 0 | Preflight tamamlandi"
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: {{ ansible_distribution }} {{ ansible_distribution_version }},
+      {{ ansible_processor_vcpus }} vCPU, {{ ansible_memtotal_mb }} MB RAM

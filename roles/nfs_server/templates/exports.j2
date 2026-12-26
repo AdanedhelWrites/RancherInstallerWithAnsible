@@ -1,0 +1,23 @@
+# /etc/exports - Ansible Managed (InfrastructureBuilder)
+# ============================================================================
+# Manuel degisiklik yapmayin - bir sonraki Ansible calistirmada uzerine yazilir.
+#
+# Secenekler:
+#   rw                  - Okuma/yazma erisimi
+#   sync                - Diske yazildiktan sonra onay ver (veri butunlugu)
+#   no_root_squash      - Client root'un server'da da root olmasi
+#                         (Provisioner icin gerekli - mkdir/rmdir yapar)
+#   no_subtree_check    - Subtree kontrolunu kapat (performans + guvenilirlik)
+#
+# Her cluster icin ayri sub-dizin export edilir (ADR-0005).
+# nfs_export_scope=cidr: subnet'e (ADR-0003); cluster_nodes: sadece o cluster'in node'larina.
+# ============================================================================
+
+{% for p in nfs_all_paths %}
+{% if nfs_export_scope == 'cluster_nodes' and ('cluster_' ~ p.name) in groups %}
+{{ nfs_path }}/{{ p.subpath }}{% for h in groups['cluster_' ~ p.name] %} {{ hostvars[h]['ansible_host'] }}({{ nfs_export_options }}){% endfor %}
+
+{% else %}
+{{ nfs_path }}/{{ p.subpath }} {{ nfs_allowed_cidr }}({{ nfs_export_options }})
+{% endif %}
+{% endfor %}

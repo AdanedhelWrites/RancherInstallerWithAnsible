@@ -1,0 +1,10 @@
+# Tum metin dosyalari LF ile saklanir ve checkout edilir (VM'lere kopyalanan
+# shell/YAML dosyalarinda CRLF sorunlarini onler).
+* text=auto eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.j2 text eol=lf
+*.cfg text eol=lf
+*.ini text eol=lf
+*.ps1 text eol=lf
+Vagrantfile text eol=lf

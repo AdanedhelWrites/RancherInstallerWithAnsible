@@ -1,0 +1,38 @@
+---
+# =============================================================================
+# Phase 7: NFS Client Kurulumu (Tum Master + Worker Node'lar)
+# =============================================================================
+
+- name: "Phase 7 | NFS client paketlerini kur"
+  ansible.builtin.apt:
+    name: "{{ nfs_client_packages }}"
+    state: present
+    update_cache: true
+
+- name: "Phase 7 | NFS server'i /etc/hosts'a ekle"
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '.*\snfs-server$'
+    line: "{{ nfs_server_ip }} nfs-server"
+    state: present
+
+- name: "Phase 7 | NFS server'a baglanti dogrula (showmount)"
+  ansible.builtin.command: "showmount -e {{ nfs_server_ip }}"
+  register: showmount_result
+  changed_when: false
+  retries: 5
+  delay: 5
+  until: showmount_result.rc == 0
+
+- name: "Phase 7 | Cluster export'unun gorunur oldugunu dogrula"
+  ansible.builtin.assert:
+    that: "(nfs_path ~ '/' ~ cluster_nfs_subpath) in showmount_result.stdout"
+    fail_msg: >-
+      {{ nfs_server_ip }} uzerinde {{ nfs_path }}/{{ cluster_nfs_subpath }} export'u gorunmuyor.
+      Phase 6'yi calistirin: ansible-playbook site.yml --tags phase6
+
+- name: "Phase 7 | NFS baglanti durumu"
+  ansible.builtin.debug:
+    msg: |
+      NFS client hazir: {{ inventory_hostname }} ({{ cluster_name }})
+      {{ showmount_result.stdout }}

@@ -2,12 +2,14 @@
 *.retry
 /tmp/
 /ansible_facts_cache/
+*.bak.*
 
 # Vagrant
 .vagrant/
 *.box
 
 # Secrets - ASLA commit etme
+group_vars/all/vault.yml
 group_vars/vault.yml
 
 # OS

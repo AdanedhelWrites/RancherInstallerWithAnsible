@@ -1,0 +1,13 @@
+---
+# =============================================================================
+# Cluster: staging
+# =============================================================================
+# Bu dosya inventory'deki cluster_staging grubuna (master + worker)
+# otomatik uygulanir. Rancher host'u ayni dosyayi include_vars ile okur.
+# =============================================================================
+
+cluster_name: "staging"
+cluster_description: "Staging / test ortami"
+
+# NFS server'da /mnt/nfsdata/staging dizini kullanilir
+cluster_nfs_subpath: "staging"

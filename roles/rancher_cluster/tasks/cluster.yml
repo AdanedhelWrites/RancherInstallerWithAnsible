@@ -1,0 +1,176 @@
+---
+# =============================================================================
+# Phase 5a: Tek cluster icin olusturma (loop body) - _cluster degiskeni
+# =============================================================================
+
+- name: "Phase 5a | Cluster degiskenlerini oku: {{ _cluster }}"
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/group_vars/cluster_{{ _cluster }}.yml"
+    name: _cluster_vars
+
+- name: "Phase 5a | Cluster ayarlarini birlestir: {{ _cluster }}"
+  ansible.builtin.set_fact:
+    _c: >-
+      {{ {
+        'cluster_name': _cluster,
+        'kubernetes_version': kubernetes_version,
+        'cni_plugin': cni_plugin,
+        'etcd_snapshot_retention': etcd_snapshot_retention,
+        'etcd_snapshot_schedule_cron': etcd_snapshot_schedule_cron,
+        'rke2_disable_services': rke2_disable_services,
+        'upgrade_control_plane_concurrency': upgrade_control_plane_concurrency,
+        'upgrade_worker_concurrency': upgrade_worker_concurrency,
+        'upgrade_control_plane_drain': upgrade_control_plane_drain,
+        'upgrade_worker_drain': upgrade_worker_drain,
+        'upgrade_drain_timeout': upgrade_drain_timeout
+      } | combine(_cluster_vars) }}
+
+- name: "Phase 5a | Cluster adi dosya ile uyusmali: {{ _cluster }}"
+  ansible.builtin.assert:
+    that: _c.cluster_name == _cluster
+    fail_msg: "group_vars/cluster_{{ _cluster }}.yml icindeki cluster_name '{{ _c.cluster_name }}' dosya adiyla uyusmuyor."
+
+# -- Mevcut Cluster Kontrolu --
+- name: "Phase 5a | Mevcut cluster'i kontrol et: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ _cluster }}"
+    method: GET
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    status_code: [200, 404]
+    return_content: true
+  register: existing_cluster
+
+# -- API body (tek Jinja ifadesi: int/bool tipleri korunur, "5" degil 5 gonderilir) --
+- name: "Phase 5a | Cluster API body'sini hazirla: {{ _cluster }}"
+  ansible.builtin.set_fact:
+    _cluster_body: >-
+      {{ {
+        'type': 'provisioning.cattle.io.cluster',
+        'metadata': {
+          'name': _cluster,
+          'namespace': 'fleet-default',
+          'annotations': {'field.cattle.io/description': _c.cluster_description | default(_cluster)}
+        },
+        'spec': {
+          'kubernetesVersion': _c.kubernetes_version,
+          'localClusterAuthEndpoint': {},
+          'rkeConfig': {
+            'chartValues': {('rke2-' ~ _c.cni_plugin): {}},
+            'etcd': {
+              'snapshotRetention': _c.etcd_snapshot_retention | int,
+              'snapshotScheduleCron': _c.etcd_snapshot_schedule_cron
+            },
+            'machineGlobalConfig': {
+              'cni': _c.cni_plugin,
+              'disable-kube-proxy': false,
+              'etcd-expose-metrics': false
+            } | combine({'disable': _c.rke2_disable_services} if _c.rke2_disable_services | length > 0 else {}),
+            'machineSelectorConfig': [{'config': {'protect-kernel-defaults': false}}],
+            'registries': {},
+            'upgradeStrategy': {
+              'controlPlaneConcurrency': _c.upgrade_control_plane_concurrency | string,
+              'controlPlaneDrainOptions': {
+                'deleteEmptyDirData': true,
+                'enabled': _c.upgrade_control_plane_drain | bool,
+                'gracePeriod': -1,
+                'ignoreDaemonSets': true,
+                'timeout': _c.upgrade_drain_timeout | int
+              },
+              'workerConcurrency': _c.upgrade_worker_concurrency | string,
+              'workerDrainOptions': {
+                'deleteEmptyDirData': true,
+                'enabled': _c.upgrade_worker_drain | bool,
+                'gracePeriod': -1,
+                'ignoreDaemonSets': true,
+                'timeout': _c.upgrade_drain_timeout | int
+              }
+            }
+          }
+        }
+      } }}
+
+# -- Custom Cluster Olustur --
+- name: "Phase 5a | RKE2 Custom Cluster olustur: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    body_format: json
+    body: "{{ _cluster_body }}"
+    status_code: 201
+    return_content: true
+  register: cluster_create_response
+  when: existing_cluster.status == 404
+  changed_when: true
+
+- name: "Phase 5a | Cluster durumu: {{ _cluster }}"
+  ansible.builtin.debug:
+    msg: >-
+      Cluster '{{ _cluster }}' {{ 'olusturuldu' if existing_cluster.status == 404 else 'zaten mevcut' }}
+      ({{ _c.kubernetes_version }}, CNI: {{ _c.cni_plugin }})
+
+# -- Management Cluster ID'yi Bekle --
+- name: "Phase 5a | Management Cluster ID'nin olusmasini bekle: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ _cluster }}"
+    method: GET
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    status_code: 200
+    return_content: true
+  register: cluster_status
+  until: cluster_status.json.status.clusterName | default('') != ''
+  retries: 30
+  delay: 10
+
+# -- Registration Token (Rancher otomatik olusturur; yoksa biz olustururuz) --
+- name: "Phase 5a | Registration token'i sorgula: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/clusterregistrationtoken?clusterId={{ cluster_status.json.status.clusterName }}"
+    method: GET
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    status_code: 200
+    return_content: true
+  register: reg_token_list
+
+- name: "Phase 5a | Registration token olustur: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/clusterregistrationtoken"
+    method: POST
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    body_format: json
+    body:
+      type: "clusterRegistrationToken"
+      clusterId: "{{ cluster_status.json.status.clusterName }}"
+    status_code: [201, 422]
+  when: reg_token_list.json.data | length == 0
+  changed_when: true
+
+- name: "Phase 5a | Registration token'in hazir olmasini bekle: {{ _cluster }}"
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/clusterregistrationtoken?clusterId={{ cluster_status.json.status.clusterName }}"
+    method: GET
+    ca_path: "{{ rancher_ca_file }}"
+    headers:
+      Authorization: "Bearer {{ rancher_api_token }}"
+    status_code: 200
+    return_content: true
+  register: reg_token_ready
+  until: (reg_token_ready.json.data | default([]) | map(attribute='token') | select('defined') | reject('equalto', '') | list | length) > 0
+  retries: 12
+  delay: 5
+
+- name: "Phase 5a | Registration bilgileri hazir: {{ _cluster }}"
+  ansible.builtin.debug:
+    msg: >-
+      Cluster: {{ _cluster }} | Management ID: {{ cluster_status.json.status.clusterName }} |
+      Registration token hazir, node'lar kaydedilebilir.

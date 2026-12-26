@@ -1,0 +1,27 @@
+---
+# ansible-lint konfigurasyonu
+profile: moderate
+
+exclude_paths:
+  - .vagrant/
+  - .git/
+  - docs/
+  - tools/
+  - scripts/
+
+# cluster-add.yml ve reset.yml extra-vars ile calisir; syntax-check icin:
+extra_vars:
+  target_cluster: staging
+  confirm_reset: "yes"
+
+skip_list:
+  - name[casing]          # Task adlari "Phase N | ..." formatinda, buyuk harfle baslamaz
+  - name[template]        # Task adlarinda Jinja kullanimi (cluster_name) bilincli
+  - var-naming[no-role-prefix]
+  - yaml[line-length]
+  - no-changed-when       # command/uri sonuclari icin changed_when bilincli yonetiliyor
+  - risky-file-permissions
+
+warn_list:
+  - experimental
+  - jinja[spacing]

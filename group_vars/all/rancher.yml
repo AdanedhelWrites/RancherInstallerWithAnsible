@@ -1,0 +1,37 @@
+---
+# =============================================================================
+# Rancher Server Degiskenleri
+# =============================================================================
+
+# Rancher version - https://github.com/rancher/rancher/releases
+# DIKKAT: Her minor'un son yamalari yalnizca Rancher Prime'da yayimlanir. Yukseltmeden once
+# surumun Docker Hub'da oldugunu dogrulayin: https://hub.docker.com/r/rancher/rancher/tags
+# Surum degisirse kubernetes.yml icindeki kubernetes_version da uyumlu olmali.
+rancher_version: "v2.16.0"
+
+# Rancher container ayarlari
+rancher_container_name: "rancher"
+rancher_data_dir: "/opt/rancher"
+rancher_http_port: 80
+rancher_https_port: 443
+
+# API token dosyasi (ADR-0004) - sadece root okur; suresi dolunca otomatik yenilenir
+rancher_api_token_file: "{{ rancher_data_dir }}/infra-api-token"
+
+# Rancher'in kendi CA'si; Phase 4 container icinden okuyup yazar, tum API cagrilari bununla dogrulanir
+rancher_ca_file: "{{ rancher_data_dir }}/infra-ca.pem"
+
+# Sifreler - group_vars/all/vault.yml icinde (ansible-vault) tanimlanir:
+#   vault_rancher_bootstrap_password
+#   vault_rancher_admin_password
+# Varsayilan deger YOKTUR; tanimli degilse Phase 0 durur. Minimum uzunluk 12 karakter.
+rancher_bootstrap_password: "{{ vault_rancher_bootstrap_password }}"
+rancher_admin_password: "{{ vault_rancher_admin_password }}"
+
+# Rancher'in dis IP'si inventory'de rancher host'una rancher_public_ip olarak verilir.
+rancher_ip: "{{ hostvars[groups['rancher'][0]]['rancher_public_ip'] }}"
+rancher_server_url: "https://{{ rancher_ip }}"
+
+# Rancher API beklemesi (saniye)
+rancher_wait_timeout: 600
+rancher_wait_delay: 10

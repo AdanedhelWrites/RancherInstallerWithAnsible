@@ -1,0 +1,9 @@
+---
+# Gerekli Ansible collection'lari (ansible-core kurulumlari icin):
+#   ansible-galaxy collection install -r requirements.yml
+# "ansible" (community) paketi bunlari zaten icerir.
+collections:
+  - name: ansible.posix
+    version: ">=1.5.0"
+  - name: community.general
+    version: ">=8.0.0"

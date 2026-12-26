@@ -1,0 +1,152 @@
+---
+# =============================================================================
+# Phase 5b: Node Registration (Master + Worker)
+# =============================================================================
+# Node, ait oldugu cluster'in registration token'ini Rancher API'den kendisi
+# alir (rancher-api rolu + delegate_to rancher). Play'ler arasi fact
+# bagimliligi yoktur; bu rol tek basina herhangi bir zamanda calistirilabilir.
+#
+# Rol: cluster_name (group_vars/cluster_<ad>.yml) ve is_master_node
+# (group_vars/all/main.yml) ile belirlenir.
+# =============================================================================
+
+- name: "Phase 5b | Mevcut RKE2 agent kontrolu"
+  ansible.builtin.stat:
+    path: /etc/rancher/agent/config.yaml
+  register: agent_config
+
+- name: "Phase 5b | Node zaten kayitli, atlaniyor"
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} zaten cluster '{{ cluster_name }}' icin kayitli."
+  when: agent_config.stat.exists
+
+- name: "Phase 5b | Kayit islemleri"
+  when: not agent_config.stat.exists
+  block:
+    - name: "Phase 5b | Rancher API token'ini yukle"
+      ansible.builtin.include_role:
+        name: rancher_api
+
+    - name: "Phase 5b | Cluster'in management ID'sini al: {{ cluster_name }}"
+      ansible.builtin.uri:
+        url: "{{ rancher_server_url }}/v1/provisioning.cattle.io.clusters/fleet-default/{{ cluster_name }}"
+        method: GET
+        ca_path: "{{ rancher_ca_file }}"
+        headers:
+          Authorization: "Bearer {{ rancher_api_token }}"
+        status_code: [200, 404]
+        return_content: true
+      delegate_to: "{{ groups['rancher'][0] }}"
+      register: reg_cluster
+
+    - name: "Phase 5b | Cluster Rancher'da yoksa dur"
+      ansible.builtin.fail:
+        msg: >-
+          Cluster '{{ cluster_name }}' Rancher'da bulunamadi. Once Phase 5a'yi calistirin:
+          ansible-playbook site.yml --tags phase5a
+      when: reg_cluster.status != 200 or (reg_cluster.json.status.clusterName | default('')) == ''
+
+    - name: "Phase 5b | Registration token'i al: {{ cluster_name }}"
+      ansible.builtin.uri:
+        url: "{{ rancher_server_url }}/v3/clusterregistrationtoken?clusterId={{ reg_cluster.json.status.clusterName }}"
+        method: GET
+        ca_path: "{{ rancher_ca_file }}"
+        headers:
+          Authorization: "Bearer {{ rancher_api_token }}"
+        status_code: 200
+        return_content: true
+      delegate_to: "{{ groups['rancher'][0] }}"
+      register: reg_tokens
+      until: (reg_tokens.json.data | default([]) | map(attribute='token') | select('defined') | reject('equalto', '') | list | length) > 0
+      retries: 12
+      delay: 5
+      no_log: true
+
+    - name: "Phase 5b | Kayit parametrelerini hazirla"
+      ansible.builtin.set_fact:
+        reg_token: "{{ reg_tokens.json.data | map(attribute='token') | select('defined') | reject('equalto', '') | first }}"
+        reg_role_flags: "{{ '--etcd --controlplane' if is_master_node | bool else '--worker' }}"
+        reg_node_name: "{{ node_name | default(inventory_hostname) }}"
+        reg_ca_checksum: >-
+          {{ ((reg_tokens.json.data | selectattr('token', 'defined') | rejectattr('token', 'equalto', '')
+               | map(attribute='nodeCommand') | select('defined') | list + [''])
+              | first | regex_findall('--ca-checksum ([0-9a-f]{64})') + ['']) | first }}
+      no_log: true
+
+    - name: "Phase 5b | CA checksum'i yoksa dur"
+      ansible.builtin.fail:
+        msg: >-
+          Rancher registration token'inda --ca-checksum yok; node, sunucuyu dogrulamadan
+          kaydedilmez. Rancher'da server-url ve cacerts ayarlarini kontrol edin.
+      when: reg_ca_checksum | length == 0
+
+    - name: "Phase 5b | /etc/rancher dizinini olustur"
+      ansible.builtin.file:
+        path: /etc/rancher
+        state: directory
+        mode: '0755'
+
+    - name: "Phase 5b | Rancher CA sertifikasini node'a yaz"
+      ansible.builtin.copy:
+        content: "{{ rancher_ca_pem }}\n"
+        dest: /etc/rancher/rancher-ca.pem
+        mode: '0644'
+
+    - name: "Phase 5b | Root'a ait gecici dizin olustur"
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: rancher-agent-install.
+      register: reg_tmpdir
+
+    - name: "Phase 5b | Agent'i kur ve kaydet"
+      block:
+        - name: "Phase 5b | system-agent-install.sh indir (Rancher CA ile dogrulanir)"
+          ansible.builtin.uri:  # get_url ca_path desteklemez
+            url: "{{ rancher_server_url }}/system-agent-install.sh"
+            dest: "{{ reg_tmpdir.path }}/system-agent-install.sh"
+            mode: '0700'
+            ca_path: /etc/rancher/rancher-ca.pem
+
+        - name: "Phase 5b | Node'u kaydet: {{ node_name | default(inventory_hostname) }} ({{ cluster_name }})"
+          ansible.builtin.command: >-
+            sh {{ reg_tmpdir.path }}/system-agent-install.sh
+            --server {{ rancher_server_url }}
+            --token {{ reg_token }}
+            --ca-checksum {{ reg_ca_checksum }}
+            {{ reg_role_flags }}
+            --node-name {{ reg_node_name }}
+            --label {{ node_label_key }}={{ node_label_value }}
+            --label cluster={{ cluster_name }}
+          args:
+            creates: /etc/rancher/agent/config.yaml
+          register: node_registration
+          failed_when: false
+          no_log: true
+
+        - name: "Phase 5b | Kayit hatasi (token gizlenmis)"
+          ansible.builtin.fail:
+            msg: |
+              system-agent-install.sh basarisiz (rc={{ node_registration.rc }}):
+              {{ (node_registration.stderr | default('') ~ '\n' ~ node_registration.stdout | default('')) | replace(reg_token, '***') }}
+          when: node_registration.rc | default(0) != 0
+      always:
+        - name: "Phase 5b | Gecici dizini temizle"
+          ansible.builtin.file:
+            path: "{{ reg_tmpdir.path }}"
+            state: absent
+
+    - name: "Phase 5b | rancher-system-agent servisini dogrula"
+      ansible.builtin.systemd:
+        name: rancher-system-agent
+        state: started
+        enabled: true
+
+    - name: "Phase 5b | Kayit sonucu"
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Master' if is_master_node | bool else 'Worker' }} {{ reg_node_name }}
+          '{{ cluster_name }}' cluster'ina kaydedildi.
+
+# Not: Burada RKE2'nin ayaga kalkmasi BEKLENMEZ. Rancher planner'i init node'u
+# ancak en az bir etcd + control-plane + worker kaydolduktan sonra baslatir;
+# worker'lar sonraki play'de kaydoldugu icin bekleme Phase 5c'de (kubectl_setup) yapilir.

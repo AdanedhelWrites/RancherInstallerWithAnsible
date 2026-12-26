@@ -1,0 +1,18 @@
+---
+# =============================================================================
+# Cluster: production
+# =============================================================================
+# Bu dosya inventory'deki cluster_production grubuna (master + worker)
+# otomatik uygulanir. Rancher host'u ayni dosyayi include_vars ile okur.
+#
+# Opsiyonel override'lar (global degerler group_vars/all/kubernetes.yml):
+#   kubernetes_version: "v1.35.10+rke2r1"
+#   cni_plugin: "calico"
+#   rke2_disable_services: ["rke2-ingress-nginx"]
+# =============================================================================
+
+cluster_name: "production"
+cluster_description: "Production ortami"
+
+# NFS server'da /mnt/nfsdata/production dizini kullanilir
+cluster_nfs_subpath: "production"

@@ -1,0 +1,49 @@
+---
+# =============================================================================
+# NFS Degiskenleri (server + client + provisioner)
+# =============================================================================
+# nfs_path ve nfs_allowed_cidr generate-inventory.sh tarafindan guncellenir.
+# Cluster sub-dizinleri inventory'den turetilir (ADR-0003, ADR-0005):
+#   <nfs_path>/<cluster_nfs_subpath>   (group_vars/cluster_<ad>.yml)
+# =============================================================================
+
+# NFS ana export dizini (root)
+nfs_path: "/mnt/nfsdata"
+
+# NFS erisim izni - CIDR notation (tum cluster subnet'i)
+nfs_allowed_cidr: "10.0.0.0/24"
+
+# Export kapsami:
+#   cidr          - her cluster dizini nfs_allowed_cidr'a acilir (varsayilan; node eklemek
+#                   NFS'e dokunmayi gerektirmez, ADR-0003)
+#   cluster_nodes - her cluster dizini SADECE o cluster'in node IP'lerine acilir
+#                   (cluster'lar arasi izolasyon; node eklendiginde Phase 6 tekrar calistirilmali)
+nfs_export_scope: "cidr"
+
+# NFS export secenekleri
+nfs_export_options: "rw,sync,no_root_squash,no_subtree_check"
+
+# NFS server IP (inventory'den otomatik)
+nfs_server_ip: "{{ hostvars[groups['nfs'][0]]['ansible_host'] }}"
+
+# Cluster disinda ek export dizinleri (opsiyonel)
+# nfs_extra_paths:
+#   - name: "backup"
+#     subpath: "backup"
+nfs_extra_paths: []
+
+# rpc.mountd sabit portu (showmount + firewall icin; /etc/nfs.conf [mountd] port)
+nfs_mountd_port: 20048
+
+# Paketler
+nfs_server_packages:
+  - nfs-kernel-server
+  - nfs-common
+  - rpcbind
+
+nfs_client_packages:
+  - nfs-common
+
+# Provisioner (Helm) ayarlari
+nfs_provisioner_chart_version: "4.0.18"
+nfs_storage_class_name: "nfs-client"

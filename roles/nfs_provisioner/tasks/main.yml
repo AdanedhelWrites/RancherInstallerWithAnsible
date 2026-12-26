@@ -1,0 +1,129 @@
+---
+# =============================================================================
+# Phase 8: NFS Subdir External Provisioner (Helm, her cluster'in ilk master'inda)
+# =============================================================================
+#   Helm release:   nfs-provisioner
+#   StorageClass:   nfs-client (default)
+#   NFS Path:       <nfs_path>/<cluster_nfs_subpath>
+# =============================================================================
+
+- name: "Phase 8 | Ortam degiskenlerini ayarla ({{ cluster_name }})"
+  ansible.builtin.set_fact:
+    helm_env:
+      KUBECONFIG: "/etc/rancher/rke2/rke2.yaml"
+      PATH: "/usr/local/bin:/usr/bin:/bin:/var/lib/rancher/rke2/bin"
+    nfs_provisioner_release: "nfs-provisioner"
+    nfs_cluster_full_path: "{{ nfs_path }}/{{ cluster_nfs_subpath }}"
+
+- name: "Phase 8 | NFS provisioner Helm repo ekle"
+  ansible.builtin.command: >-
+    helm repo add nfs-subdir-external-provisioner
+    https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/
+  environment: "{{ helm_env }}"
+  register: helm_repo_add
+  changed_when: "'has been added' in helm_repo_add.stdout"
+  failed_when:
+    - helm_repo_add.rc != 0
+    - "'already exists' not in helm_repo_add.stderr"
+
+- name: "Phase 8 | Helm repo guncelle"
+  ansible.builtin.command: helm repo update nfs-subdir-external-provisioner
+  environment: "{{ helm_env }}"
+  changed_when: false
+
+- name: "Phase 8 | Mevcut kurulumu kontrol et"
+  ansible.builtin.command: "helm status {{ nfs_provisioner_release }} -n kube-system"
+  environment: "{{ helm_env }}"
+  register: nfs_helm_status
+  failed_when: false
+  changed_when: false
+
+- name: "Phase 8 | NFS Subdir External Provisioner kur/guncelle ({{ cluster_name }})"
+  ansible.builtin.command: >-
+    helm upgrade --install {{ nfs_provisioner_release }}
+    nfs-subdir-external-provisioner/nfs-subdir-external-provisioner
+    --version {{ nfs_provisioner_chart_version }}
+    --namespace kube-system
+    --set nfs.server={{ nfs_server_ip }}
+    --set nfs.path={{ nfs_cluster_full_path }}
+    --set storageClass.defaultClass=true
+    --set storageClass.name={{ nfs_storage_class_name }}
+    --set storageClass.accessModes=ReadWriteMany
+    --set storageClass.reclaimPolicy=Delete
+    --set storageClass.archiveOnDelete=true
+    --set resources.requests.cpu=100m
+    --set resources.requests.memory=128Mi
+    --set resources.limits.cpu=200m
+    --set resources.limits.memory=256Mi
+    --wait --timeout 5m
+  environment: "{{ helm_env }}"
+  register: helm_install
+  changed_when: nfs_helm_status.rc != 0
+
+- name: "Phase 8 | Provisioner pod'unun hazir olmasini bekle ({{ cluster_name }})"
+  ansible.builtin.command: >-
+    kubectl get pods -n kube-system
+    -l app=nfs-subdir-external-provisioner
+    -o jsonpath={.items[0].status.phase}
+  environment: "{{ helm_env }}"
+  register: provisioner_pod_status
+  until: provisioner_pod_status.stdout == "Running"
+  retries: 30
+  delay: 10
+  changed_when: false
+
+- name: "Phase 8 | StorageClass kontrolu ({{ cluster_name }})"
+  ansible.builtin.command: "kubectl get sc {{ nfs_storage_class_name }} -o jsonpath={.metadata.name}"
+  environment: "{{ helm_env }}"
+  register: sc_check
+  changed_when: false
+
+# -- Test PVC --
+- name: "Phase 8 | Test PVC manifest'ini olustur"
+  ansible.builtin.template:
+    src: test-pvc.yml.j2
+    dest: /tmp/nfs-test-claim.yml
+    mode: '0644'
+
+- name: "Phase 8 | Test PVC olustur ({{ cluster_name }})"
+  ansible.builtin.command: kubectl apply -f /tmp/nfs-test-claim.yml
+  environment: "{{ helm_env }}"
+  register: test_pvc_create
+  changed_when: "'created' in test_pvc_create.stdout"
+
+- name: "Phase 8 | Test PVC'nin Bound olmasini bekle ({{ cluster_name }})"
+  ansible.builtin.command: kubectl get pvc nfs-test-claim -n default -o jsonpath={.status.phase}
+  environment: "{{ helm_env }}"
+  register: test_pvc_status
+  until: test_pvc_status.stdout == "Bound"
+  retries: 15
+  delay: 5
+  changed_when: false
+
+- name: "Phase 8 | Test PVC temizle ({{ cluster_name }})"
+  ansible.builtin.command: kubectl delete -f /tmp/nfs-test-claim.yml --ignore-not-found
+  environment: "{{ helm_env }}"
+  changed_when: true
+
+- name: "Phase 8 | Test manifest'ini sil"
+  ansible.builtin.file:
+    path: /tmp/nfs-test-claim.yml
+    state: absent
+
+- name: "Phase 8 | Tum StorageClass'lari goster ({{ cluster_name }})"
+  ansible.builtin.command: kubectl get sc
+  environment: "{{ helm_env }}"
+  register: all_sc
+  changed_when: false
+
+- name: "Phase 8 | NFS Provisioner kurulumu tamamlandi ({{ cluster_name }})"
+  ansible.builtin.debug:
+    msg: |
+      NFS Subdir External Provisioner hazir:
+        Cluster: {{ cluster_name }}
+        Helm Release: {{ nfs_provisioner_release }} (chart {{ nfs_provisioner_chart_version }})
+        NFS: {{ nfs_server_ip }}:{{ nfs_cluster_full_path }}
+        StorageClass: {{ sc_check.stdout }} (default, ReadWriteMany, archiveOnDelete)
+        Test PVC: Bound (basarili)
+
+      {{ all_sc.stdout }}
