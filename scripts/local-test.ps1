@@ -48,11 +48,21 @@ function Get-VmIp {
     return $ip
 }
 
-if (-not (Get-Command vagrant -ErrorAction SilentlyContinue)) {
-    $vagrantExe = "C:\HashiCorp\Vagrant\bin\vagrant.exe"
-    if (Test-Path $vagrantExe) { $env:PATH = "C:\HashiCorp\Vagrant\bin;$env:PATH" }
-    else { throw "vagrant bulunamadi. Tek seferlik hazirlik: .\scripts\prepare-host.ps1 (Administrator)" }
+# Kurulum klasoru surume gore degisebilir; once kayitli PATH, sonra bilinen klasorler
+function Find-Vagrant {
+    $cmd = Get-Command vagrant -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $dirs = ([Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")) -split ";"
+    $dirs += "C:\Program Files\Vagrant\bin", "C:\HashiCorp\Vagrant\bin"
+    foreach ($d in $dirs) {
+        if ($d -and (Test-Path -LiteralPath (Join-Path $d "vagrant.exe") -ErrorAction SilentlyContinue)) { return (Join-Path $d "vagrant.exe") }
+    }
+    return $null
 }
+
+$vagrantExe = Find-Vagrant
+if (-not $vagrantExe) { throw "vagrant bulunamadi. Tek seferlik hazirlik: .\scripts\prepare-host.ps1 (Administrator)" }
+$env:PATH = (Split-Path $vagrantExe) + ";" + $env:PATH
 # Hyper-V icin Administrator VEYA "Hyper-V Administrators" grubu uyeligi yeterlidir (prepare-host.ps1)
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

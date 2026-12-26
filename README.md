@@ -282,7 +282,7 @@ Gercek sunucu yokken tum pipeline'i Windows uzerinde test etmek icin (ADR-0006).
 .\scripts\prepare-host.ps1
 ```
 
-Bundan sonra `local-test.ps1` admin olmayan normal bir oturumdan calisir. Bellek azsa `$env:INFRA_VM_PROFILE='small'` ile VM'ler dinamik bellekle ~8 GB baslar (ust sinir ~11 GB).
+Bundan sonra `local-test.ps1` admin olmayan normal bir oturumdan calisir. Bellek azsa `$env:INFRA_VM_PROFILE='small'` ile VM'ler dinamik bellekle ~8 GB baslar (ust sinir ~12 GB).
 
 | VM | CPU | RAM | Rol |
 |----|-----|-----|-----|

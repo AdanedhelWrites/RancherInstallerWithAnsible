@@ -23,12 +23,12 @@ VAGRANT_BOX = "generic/ubuntu2204"
 HYPERV_SWITCH = ENV.fetch("INFRA_HYPERV_SWITCH", "Default Switch")
 
 # Bellek profili: INFRA_VM_PROFILE=small -> Hyper-V dinamik bellek, baslangic ~8 GB,
-# ust sinir ~11 GB (varsayilan full: sabit ~16 GB)
+# ust sinir ~12 GB (varsayilan full: sabit ~16 GB)
 SMALL = ENV.fetch("INFRA_VM_PROFILE", "full") == "small"
 
 # VM tanimlari (memory = baslangic, maxmemory = ust sinir)
 NODES = [
-  { name: "rancher", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3072 : 4096, is_rancher: true  },
+  { name: "rancher", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: 4096, is_rancher: true  },
   { name: "nfs",     cpus: 1, memory: SMALL ? 768  : 2048, maxmemory: SMALL ? 1024 : 2048, is_rancher: false },
   { name: "master1", cpus: 4, memory: SMALL ? 3072 : 6144, maxmemory: SMALL ? 4096 : 6144, is_rancher: false },
   { name: "worker1", cpus: 2, memory: SMALL ? 2048 : 4096, maxmemory: SMALL ? 3072 : 4096, is_rancher: false },
