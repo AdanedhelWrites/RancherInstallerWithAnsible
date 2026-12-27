@@ -17,7 +17,13 @@ Bos Ubuntu sunuculardan **tek komutla** Rancher + Kubernetes (RKE2) + kalici dis
 
 ## Hizli baslangic
 
-Butun komutlar **Rancher sunucusunda** calisir; diger sunuculara oradan SSH ile baglanilir.
+Proje yalnizca **Rancher sunucusuna** konur ve butun komutlar orada calisir. Diger sunuculara oradan SSH ile baglanilir; onlara dosya kopyalamaniz gerekmez.
+
+**Baslamadan once elinizde olsun:**
+
+- Butun sunucularin IP'leri
+- Hepsinde ayni olan, **sifresiz sudo** yetkili bir kullanici (ornek: `ubuntu`) ve SSH sifresi
+- Rancher sunucusundan digerlerine 22/tcp izni (diger portlar: [Erisim kontrolleri](#erisim-kontrolleri))
 
 **1. Projeyi alin, Ansible'i kurun**
 
@@ -27,10 +33,31 @@ git clone <REPO_URL> InfrastructureBuilder && cd InfrastructureBuilder
 ./scripts/bootstrap-control-node.sh
 ```
 
-**2. Sunucularinizi tanimlayin** (IP'leri sorar)
+Script'i `root` ile degil, sudo yetkili kullaniciyla calistirin. Sunuculara baglanmak icin gereken SSH key'i de bu adim uretir (`~/.ssh/cluster_key`); kimseden key istemeniz gerekmez.
+
+**2. Sunucularinizi tanimlayin**
 
 ```bash
 ./scripts/generate-inventory.sh
+```
+
+Sorular tek tek gelir. Koseli parantez icindeki deger varsayilandir, kabul etmek icin **Enter'a basin**:
+
+```text
+Bu sunucunun ag IP adresi [10.0.0.10]:              Enter
+SSH kullanici adi [ubuntu]:                         Enter (farkliysa yazin)
+SSH private key dosyasi [~/.ssh/cluster_key]:       Enter (1. adimda uretildi)
+NFS sunucu IP adresi:                               10.0.0.15
+NFS export dizini [/mnt/nfsdata]:                   Enter
+NFS izin verilen CIDR [10.0.0.0/24]:                kendi aginiz
+Kac adet cluster olusturulacak? [1]:                Enter
+  Cluster adi [production]:                         Enter
+  production: Kac adet master node? [1]:            3
+    Master 1 IP adresi:                             10.0.0.11
+    ...
+  production: Kac adet worker node? [1]:            2
+    Worker 1 IP adresi:                             10.0.0.21
+    ...
 ```
 
 **3. SSH key'i dagitin**
@@ -39,7 +66,24 @@ git clone <REPO_URL> InfrastructureBuilder && cd InfrastructureBuilder
 ./scripts/distribute-ssh-keys.sh --password
 ```
 
-Sifre gonderilmeden once sunucularin parmak izleri gosterilir ve onayiniz istenir.
+Once sunucularin parmak izlerini gosterir; dogruysa `evet` yazin. Sonra SSH sifresini bir kez sorar ve key'i butun sunuculara kopyalar. Sunucularin sifreleri farkliysa `--password` yazmadan calistirin, her biri icin ayri sorar.
+
+<details>
+<summary>Sunuculara sifreyle girilemiyorsa (bulut sunucularinda sik gorulur)</summary>
+
+Rancher sunucusunda acik key'i yazdirin:
+
+```bash
+cat ~/.ssh/cluster_key.pub
+```
+
+Cikan satiri her sunucuda ilgili kullanicinin `~/.ssh/authorized_keys` dosyasina ekletin. Bu satir gizli degildir; `.pub` uzantisi olmayan dosyayi ise kimseyle paylasmayin. Sonra sifresiz calistirin:
+
+```bash
+./scripts/distribute-ssh-keys.sh
+```
+
+</details>
 
 **4. Rancher sifrelerini belirleyin** (en az 12 karakter)
 
@@ -92,7 +136,7 @@ Bunlar onerilen degerlerdir. RAM alt sinirin altindaysa Phase 0 uyarir ama durma
 
 - Ubuntu 22.04 veya 24.04 (testler 22.04 uzerinde yapildi).
 - **Sabit IP.** IP'si degisen node cluster'dan kopar.
-- Sudo yetkili bir kullaniciyla SSH erisimi ve internet cikisi.
+- Sifresiz sudo yetkili bir kullaniciyla SSH erisimi ve internet cikisi.
 
 **Neden tek sayida master?** etcd cogunlukla karar verir: 3 master 1 kaybi, 5 master 2 kaybi kaldirir. 2 master'da biri giderse cluster durur; bu, 1 master'dan daha dayanikli degildir.
 
